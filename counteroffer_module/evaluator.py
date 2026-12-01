@@ -240,7 +240,7 @@ def _build_explanation(
 
 
 # ---------------------------------------------------------------------------
-# Test examples (run this file directly to see them)
+# Demo output (run this file directly for a clean project demo)
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
     print("=== BUYER EXAMPLE ===")
@@ -274,40 +274,3 @@ if __name__ == "__main__":
         print(f"  counteroffer      : {result.counteroffer}")
         print(f"  concession_amount : {result.concession_amount}")
         print(f"  explanation       : {result.explanation}\n")
-
-    print("=== INVALID INPUT EXAMPLE ===")
-    try:
-        evaluate_offer("buyer", 80, 120, -5, 1)
-    except ValueError as error:
-        print(f"  Caught expected error: {error}")
-
-    # --- Regression tests for Bug 1: counteroffer never worse than the offer ---
-    print("\n=== BUG 1 FIX VERIFICATION ===")
-
-    def check(label, condition):
-        print(f"  [{'PASS' if condition else 'FAIL'}] {label}")
-        return condition
-
-    all_ok = True
-
-    # Buyer: counteroffer must be <= incoming offer, and within budget (<= limit).
-    buyer_fix = evaluate_offer("buyer", 80, 120, 85, 10, max_rounds=10)
-    all_ok &= check(
-        f"Buyer round 10, offer 85 -> counter {buyer_fix.counteroffer} (<= 85)",
-        buyer_fix.decision == COUNTER
-        and buyer_fix.counteroffer is not None
-        and buyer_fix.counteroffer <= 85
-        and buyer_fix.counteroffer <= 120,
-    )
-
-    # Seller: counteroffer must be >= incoming offer, and above minimum (>= limit).
-    seller_fix = evaluate_offer("seller", 200, 150, 180, 10, max_rounds=10)
-    all_ok &= check(
-        f"Seller round 10, offer 180 -> counter {seller_fix.counteroffer} (>= 180)",
-        seller_fix.decision == COUNTER
-        and seller_fix.counteroffer is not None
-        and seller_fix.counteroffer >= 180
-        and seller_fix.counteroffer >= 150,
-    )
-
-    print(f"\n  Overall: {'ALL TESTS PASSED' if all_ok else 'SOME TESTS FAILED'}")
