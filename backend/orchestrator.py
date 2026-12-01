@@ -9,6 +9,7 @@ from .schemas import (
 from .prompt_engine import PromptEngine
 from .validator import MoveValidator
 from .mediator import Mediator
+from .database import save_session
 
 
 class Orchestrator:
@@ -279,6 +280,8 @@ class Orchestrator:
     def run(self):
         while self.session.status == NegotiationStatus.ONGOING:
             self.step()
+
+        save_session(self.session)
 
         return {
             "session_id": self.session.session_id,
