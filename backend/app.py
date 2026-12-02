@@ -1,8 +1,22 @@
+import re
+from typing import Any, Optional
+import uuid
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
 
-from .database import get_session, init_db, list_sessions
-from .scenarios import list_scenarios
+from .database import get_session, init_db, list_sessions, save_session
+from .orchestrator import Orchestrator
+from .scenarios import SCENARIO_PRESETS, build_session, list_scenarios
+from .schemas import (
+    Agent,
+    MoveAction,
+    NegotiationMove,
+    NegotiationSession,
+    NegotiationStatus,
+    Offer,
+)
 
 app = FastAPI(
     title="Negotia AI Backend",
@@ -15,6 +29,8 @@ app.add_middleware(
     allow_origins=[
         "http://localhost:5173",
         "http://127.0.0.1:5173",
+        "http://localhost:5174",
+        "http://127.0.0.1:5174",
     ],
     allow_credentials=True,
     allow_methods=["*"],
@@ -22,6 +38,87 @@ app.add_middleware(
 )
 
 init_db()
+
+# Active in-memory orchestrators for step-by-step live frontend sessions
+ACTIVE_SESSIONS: dict[str, tuple[Orchestrator, str]] = {}
+
+
+class AgentInput(BaseModel):
+    agent_id: str
+    name: str
+    role: str
+    goals: list[str] = Field(default_factory=list)
+    personality: str = "Collaborative"
+    color: Optional[str] = None
+    target_value: Optional[float] = None
+    limit_value: Optional[float] = None
+    direction: Optional[str] = None
+    unit: Optional[str] = None
+
+
+class StartSessionRequest(BaseModel):
+    scenario_id: str = "vendor"
+    scenario_name: Optional[str] = None
+    max_rounds: int = 6
+    mode: str = "Simulation"
+    context: str = ""
+    agents: Optional[list[AgentInput]] = None
+
+
+class HumanMoveRequest(BaseModel):
+    sender_id: str
+    message: str
+    action: Optional[str] = None
+    offer_amount: Optional[float] = None
+
+
+class EndSessionRequest(BaseModel):
+    status: str = "agreement"
+
+
+def _serialize_session(session: NegotiationSession, mode: str = "Simulation") -> dict[str, Any]:
+    next_agent_id = (
+        session.agents[session.current_agent_index % len(session.agents)].agent_id
+        if session.status == NegotiationStatus.ONGOING and session.agents
+        else None
+    )
+    return {
+        "session_id": session.session_id,
+        "scenario_name": session.scenario_name,
+        "mode": mode,
+        "status": session.status.value,
+        "current_round": min(session.current_round, session.max_rounds),
+        "rounds_completed": min(session.current_round, session.max_rounds),
+        "max_rounds": session.max_rounds,
+        "current_agent_index": session.current_agent_index,
+        "next_agent_id": next_agent_id,
+        "outcome_reason": session.outcome_reason,
+        "mediator_interventions": session.mediator_interventions,
+        "concession_metrics": session.concession_metrics,
+        "agents": [agent.model_dump() for agent in session.agents],
+        "history": [
+            {
+                "round_number": m.round_number,
+                "sender_id": m.sender_id,
+                "decision": m.decision,
+                "offer_amount": m.offer.amount if m.offer else None,
+                "offer_terms": m.offer.terms if m.offer else None,
+                "content": m.content,
+                "timestamp": m.timestamp.isoformat(),
+            }
+            for m in session.history
+        ],
+    }
+
+
+def _extract_number(text: str) -> Optional[float]:
+    match = re.search(r"(\d[\d,]*(?:\.\d+)?)", text)
+    if not match:
+        return None
+    try:
+        return float(match.group(1).replace(",", ""))
+    except ValueError:
+        return None
 
 
 @app.get("/")
@@ -53,7 +150,219 @@ def get_saved_sessions():
 
 @app.get("/sessions/{session_id}")
 def get_saved_session_detail(session_id: str):
+    if session_id in ACTIVE_SESSIONS:
+        orchestrator, mode = ACTIVE_SESSIONS[session_id]
+        return _serialize_session(orchestrator.session, mode)
     session = get_session(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found")
     return session
+
+
+@app.post("/sessions/start")
+def start_session(req: StartSessionRequest):
+    scenario_key = req.scenario_id.strip().lower()
+    extra_context = req.context.strip()
+
+    if scenario_key in SCENARIO_PRESETS:
+        session = build_session(scenario_key, max_rounds=req.max_rounds)
+        preset_agents = {a.agent_id: a for a in session.agents}
+        base_unit = session.agents[0].constraints.get("unit", "INR")
+        base_target = float(session.agents[0].constraints.get("target_value", 80.0))
+        base_limit = float(session.agents[0].constraints.get("limit_value", 100.0))
+
+        if req.agents:
+            updated_agents: list[Agent] = []
+            for idx, item in enumerate(req.agents):
+                if item.agent_id in preset_agents:
+                    agent = preset_agents[item.agent_id].model_copy(deep=True)
+                    agent.personality = item.personality or agent.personality
+                else:
+                    direction = "lower_is_better" if idx % 2 == 0 else "higher_is_better"
+                    low_val, high_val = min(base_target, base_limit), max(base_target, base_limit)
+                    target = low_val if direction == "lower_is_better" else high_val
+                    limit = high_val if direction == "lower_is_better" else low_val
+                    constraints: dict[str, Any] = {
+                        "direction": direction,
+                        "target_value": target,
+                        "limit_value": limit,
+                        "unit": base_unit,
+                    }
+                    if direction == "lower_is_better":
+                        constraints["max_offer"] = limit
+                    else:
+                        constraints["min_offer"] = limit
+                    agent = Agent(
+                        agent_id=item.agent_id,
+                        name=item.name,
+                        role=item.role,
+                        goals=item.goals or ["Negotiate fair and practical terms."],
+                        personality=item.personality or "Collaborative",
+                        constraints=constraints,
+                    )
+                if extra_context:
+                    agent.goals = [*agent.goals, f"Additional context: {extra_context}"]
+                updated_agents.append(agent)
+            session.agents = updated_agents
+        elif extra_context:
+            for agent in session.agents:
+                agent.goals = [*agent.goals, f"Additional context: {extra_context}"]
+    else:
+        raw_agents = req.agents or [
+            AgentInput(agent_id="initiator", name="Initiator", role="Initiating party"),
+            AgentInput(agent_id="counterparty", name="Counterparty", role="Counterparty"),
+        ]
+        built_agents: list[Agent] = []
+        for idx, item in enumerate(raw_agents):
+            direction = item.direction or ("lower_is_better" if idx % 2 == 0 else "higher_is_better")
+            if direction == "lower_is_better":
+                target = item.target_value if item.target_value is not None else 75.0
+                limit = item.limit_value if item.limit_value is not None else 100.0
+                constraints = {
+                    "direction": direction,
+                    "target_value": target,
+                    "limit_value": limit,
+                    "max_offer": limit,
+                    "unit": item.unit or "Value Points",
+                }
+            else:
+                target = item.target_value if item.target_value is not None else 110.0
+                limit = item.limit_value if item.limit_value is not None else 80.0
+                constraints = {
+                    "direction": direction,
+                    "target_value": target,
+                    "limit_value": limit,
+                    "min_offer": limit,
+                    "unit": item.unit or "Value Points",
+                }
+            goals = list(item.goals) or ["Reach a balanced agreement aligned with your role."]
+            if extra_context:
+                goals.append(f"Additional context: {extra_context}")
+            built_agents.append(
+                Agent(
+                    agent_id=item.agent_id,
+                    name=item.name,
+                    role=item.role,
+                    goals=goals,
+                    personality=item.personality or "Collaborative",
+                    constraints=constraints,
+                )
+            )
+        session = NegotiationSession(
+            session_id=f"custom-{uuid.uuid4().hex[:8]}",
+            scenario_name=req.scenario_name or "Custom Negotiation",
+            agents=built_agents,
+            max_rounds=req.max_rounds,
+        )
+
+    orchestrator = Orchestrator(session)
+    ACTIVE_SESSIONS[session.session_id] = (orchestrator, req.mode)
+    return _serialize_session(session, req.mode)
+
+
+@app.post("/sessions/{session_id}/step")
+def step_session(session_id: str):
+    if session_id not in ACTIVE_SESSIONS:
+        raise HTTPException(status_code=404, detail="Active session not found")
+
+    orchestrator, mode = ACTIVE_SESSIONS[session_id]
+    if orchestrator.session.status != NegotiationStatus.ONGOING:
+        return _serialize_session(orchestrator.session, mode)
+
+    try:
+        orchestrator.step()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Agent turn failed: {exc}") from exc
+
+    save_session(orchestrator.session, mode=mode)
+    if orchestrator.session.status != NegotiationStatus.ONGOING:
+        ACTIVE_SESSIONS.pop(session_id, None)
+
+    return _serialize_session(orchestrator.session, mode)
+
+
+@app.post("/sessions/{session_id}/human-move")
+def submit_human_move(session_id: str, req: HumanMoveRequest):
+    if session_id not in ACTIVE_SESSIONS:
+        raise HTTPException(status_code=404, detail="Active session not found")
+
+    orchestrator, mode = ACTIVE_SESSIONS[session_id]
+    session = orchestrator.session
+    if session.status != NegotiationStatus.ONGOING:
+        return _serialize_session(session, mode)
+
+    agent = orchestrator.get_next_agent()
+    if agent is None:
+        return _serialize_session(session, mode)
+
+    text = req.message.strip()
+    lower = text.lower()
+    amount = req.offer_amount if req.offer_amount is not None else _extract_number(text)
+
+    action_lookup = {
+        "offer": MoveAction.OFFER,
+        "counteroffer": MoveAction.COUNTEROFFER,
+        "accept": MoveAction.ACCEPT,
+        "reject": MoveAction.REJECT,
+        "walk_away": MoveAction.WALK_AWAY,
+    }
+    if req.action and req.action.lower() in action_lookup:
+        action = action_lookup[req.action.lower()]
+    elif any(k in lower for k in ("i accept", "we accept", "accept the", "agreed", "deal!")):
+        action = MoveAction.ACCEPT
+    elif any(k in lower for k in ("walk away", "walking away", "no deal")):
+        action = MoveAction.WALK_AWAY
+    elif amount is not None:
+        action = MoveAction.COUNTEROFFER if session.history else MoveAction.OFFER
+    else:
+        action = MoveAction.COUNTEROFFER if session.history else MoveAction.OFFER
+
+    offer = (
+        Offer(amount=float(amount), terms={}, description=text)
+        if amount is not None and action in (MoveAction.OFFER, MoveAction.COUNTEROFFER)
+        else None
+    )
+
+    move = NegotiationMove(
+        sender_id=agent.agent_id,
+        action=action,
+        message=text,
+        offer=offer,
+        rationale="Human participant move",
+    )
+
+    orchestrator._update_state(agent, move)
+
+    if action == MoveAction.ACCEPT:
+        session.status = NegotiationStatus.AGREEMENT
+        session.outcome_reason = f"{agent.name} accepted the latest proposal."
+    elif action == MoveAction.WALK_AWAY:
+        session.status = NegotiationStatus.BREAKDOWN
+        session.outcome_reason = f"{agent.name} walked away."
+    else:
+        orchestrator.move_to_next_agent()
+        if session.status == NegotiationStatus.ONGOING:
+            orchestrator._check_deadlock()
+
+    save_session(session, mode=mode)
+    if session.status != NegotiationStatus.ONGOING:
+        ACTIVE_SESSIONS.pop(session_id, None)
+
+    return _serialize_session(session, mode)
+
+
+@app.post("/sessions/{session_id}/end")
+def end_session(session_id: str, req: EndSessionRequest):
+    if session_id not in ACTIVE_SESSIONS:
+        saved = get_session(session_id)
+        if saved is not None:
+            return saved
+        raise HTTPException(status_code=404, detail="Active session not found")
+
+    orchestrator, mode = ACTIVE_SESSIONS.pop(session_id)
+    if req.status.lower() == "agreement":
+        orchestrator.mark_agreement()
+    else:
+        orchestrator.mark_breakdown()
+    save_session(orchestrator.session, mode=mode)
+    return _serialize_session(orchestrator.session, mode)

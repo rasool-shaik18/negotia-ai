@@ -1,120 +1,1440 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, ArrowLeft, Sparkles, Play, Eye, Plus, Clock3, CheckCircle2, CircleHelp, SlidersHorizontal, Users, MessageSquare, Send, Pause, Square, Trophy, TrendingUp, Download, RotateCcw, ChevronRight, WandSparkles, X, Menu, Bot, Zap, Target, ShieldCheck, CircleDollarSign, FileText, Lightbulb, Handshake, BarChart3 } from 'lucide-react';
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis, LineChart, Line } from 'recharts';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowRight, ArrowLeft, Sparkles, Play, Eye, Plus, Clock3, CheckCircle2,
+  CircleHelp, SlidersHorizontal, Users, MessageSquare, Send, Pause, Square,
+  Trophy, TrendingUp, RotateCcw, ChevronRight, WandSparkles, X, Bot, Target,
+  ShieldCheck, Lightbulb, Handshake, BarChart3, Flame, History, RefreshCw
+} from 'lucide-react';
+import { CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis, LineChart, Line } from 'recharts';
 import Sidebar from './components/Sidebar';
 import Topbar from './components/Topbar';
 import ScenarioCard from './components/ScenarioCard';
 import AgentCard from './components/AgentCard';
 import { scenarios as scenarioTemplates } from './data/scenarios';
+import {
+  endNegotiation,
+  fetchSessionDetail,
+  fetchSessions,
+  sendHumanMove,
+  startNegotiation,
+  stepNegotiation,
+} from './api';
 
-const readStore = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
-const money = n => `₹${Number(n).toLocaleString('en-IN')}`;
-const titles = { dashboard: ['Dashboard', 'Your negotiation workspace at a glance.'], scenarios: ['New negotiation', 'Choose a scenario and set up your participants.'], history: ['Past negotiations', 'Review previous practice sessions and simulations.'], saved: ['My scenarios', 'Your saved custom negotiation scenarios.'], reports: ['Reports', 'Review outcomes and negotiation performance.'], settings: ['Settings', 'Manage your local demo preferences.'], setup: ['Scenario setup', 'Set the ground rules before configuring agents.'], config: ['Agent configuration', 'Define how each participant approaches the negotiation.'], arena: ['Negotiation arena', 'Watch the conversation unfold around the table.'], outcome: ['Negotiation outcome', 'A structured summary of the negotiation session.'] };
+const readStore = (key, fallback) => {
+  try {
+    return JSON.parse(localStorage.getItem(key)) ?? fallback;
+  } catch {
+    return fallback;
+  }
+};
+
+const COLOR_POOL = ['blue', 'rose', 'violet', 'amber', 'green'];
+const HEX_BY_COLOR = {
+  blue: '#4389e8',
+  rose: '#e11d48',
+  violet: '#8b5cf6',
+  amber: '#f59e0b',
+  green: '#10b981',
+};
+
+const money = (n) => `₹${Number(n).toLocaleString('en-IN')}`;
+
+const formatUnitValue = (amount, unit = '') => {
+  if (amount === null || amount === undefined || Number.isNaN(Number(amount))) return '';
+  const num = Number(amount);
+  const lower = String(unit).toLowerCase();
+  if (lower.includes('lpa')) return `₹${num} LPA`;
+  if (lower.includes('lakh')) return `₹${num} lakh`;
+  if (lower.includes('inr') || num >= 1000) return money(num);
+  return `${num}${unit ? ` ${unit}` : ''}`;
+};
+
+const mapStatusLabel = (status) => {
+  const s = String(status || '').toLowerCase();
+  if (s === 'agreement' || s === 'agreement reached') return 'Agreement reached';
+  if (s === 'ongoing') return 'In progress';
+  return 'No agreement';
+};
+
+const mapBackendHistoryToUi = (history = [], agents = []) => {
+  const byId = Object.fromEntries(agents.map((a) => [a.id || a.agent_id, a]));
+  return history.map((m, idx) => {
+    const isMediator = m.sender_id === 'MEDIATOR';
+    const agent = isMediator
+      ? { id: 'MEDIATOR', name: 'Mediator', role: 'Deadlock Mediator', personality: 'Neutral', color: 'amber' }
+      : byId[m.sender_id] || { id: m.sender_id, name: m.sender_id, color: 'blue' };
+    return {
+      id: `${m.sender_id}-${m.round_number}-${idx}`,
+      agent,
+      sender_id: m.sender_id,
+      text: m.content,
+      round: m.round_number,
+      decision: m.decision,
+      offerAmount: m.offer_amount,
+      offerTerms: m.offer_terms,
+      time: m.timestamp
+        ? new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        : '',
+    };
+  });
+};
+
+const mapBackendSessionToUi = (data, fallbackAgents = [], fallbackMode = 'Simulation') => {
+  const uiAgents = (data.agents || []).map((a, idx) => {
+    const match = fallbackAgents.find((fa) => (fa.id || fa.agent_id) === a.agent_id);
+    return {
+      id: a.agent_id,
+      name: a.name,
+      role: a.role,
+      personality: a.personality,
+      constraints: a.constraints,
+      color: match?.color || COLOR_POOL[idx % COLOR_POOL.length],
+    };
+  });
+  const agents = uiAgents.length ? uiAgents : fallbackAgents;
+  const unit = agents[0]?.constraints?.unit || '';
+  return {
+    id: data.session_id,
+    title: data.scenario_name,
+    mode: data.mode || fallbackMode,
+    status: mapStatusLabel(data.status),
+    rawStatus: data.status,
+    rounds: data.rounds_completed ?? data.current_round ?? 1,
+    maxRounds: data.max_rounds,
+    date: data.created_at || new Date().toISOString(),
+    outcomeReason: data.outcome_reason,
+    mediatorInterventions: data.mediator_interventions || 0,
+    concessionMetrics: data.concession_metrics || {},
+    unit,
+    agents,
+    messages: mapBackendHistoryToUi(data.history || [], agents),
+    fromBackend: true,
+  };
+};
+
+const titles = {
+  dashboard: ['Dashboard', 'Your negotiation workspace at a glance.'],
+  scenarios: ['New negotiation', 'Choose a scenario and set up your participants.'],
+  history: ['Past negotiations', 'Review previous practice sessions and simulations.'],
+  saved: ['My scenarios', 'Your saved custom negotiation scenarios.'],
+  reports: ['Reports', 'Review outcomes and negotiation performance.'],
+  settings: ['Settings', 'Manage your workspace and SQLite backend status.'],
+  setup: ['Scenario setup', 'Set the ground rules before configuring agents.'],
+  config: ['Agent configuration', 'Define how each participant approaches the negotiation.'],
+  arena: ['Negotiation arena', 'Watch the live Gemini multi-agent conversation unfold.'],
+  outcome: ['Negotiation outcome', 'A structured summary of the negotiation session.'],
+};
 
 function Welcome({ onStart, onLearn }) {
-  return <main className="welcome-page"><nav className="welcome-nav"><button className="brand" onClick={onStart}><span className="brand-mark"><Handshake size={22}/></span><span>negotia<span className="brand-ai">.ai</span></span></button><div className="welcome-links"><a href="#features" onClick={onLearn}>Features</a><a href="#scenarios" onClick={onStart}>Scenarios</a><a href="#how" onClick={onLearn}>How it works</a></div><button className="btn btn-primary btn-small" onClick={onStart}>Get started <ArrowRight size={16}/></button></nav>
-    <section className="welcome-hero"><div className="hero-copy"><div className="hero-kicker"><span className="pulse-dot"/> GENERATIVE AI · NEGOTIATION PRACTICE</div><h1>Every great deal<br/>starts with a <span>conversation.</span></h1><p className="hero-description">Explore negotiation strategies, observe intelligent agents and practise making better decisions in a safe, repeatable environment.</p><div className="hero-actions"><button className="btn btn-primary" onClick={onStart}>Enter the arena <ArrowRight size={17}/></button><button className="btn btn-outline" onClick={onLearn}><Eye size={17}/> Explore features</button></div><div className="hero-proof"><div className="proof-avatars"><span>B</span><span>V</span><span>M</span></div><div><strong>Multiple perspectives. One table.</strong><small>Simulate · Practise · Learn</small></div></div></div>
-    <div className="hero-visual"><div className="hero-orbit orbit-one"/><div className="hero-orbit orbit-two"/><div className="hero-glow"/><div className="hero-table"><div className="table-center"><Handshake size={38}/><strong>NEGOTIA AI</strong><span>THE NEGOTIATION ARENA</span></div><div className="hero-seat seat-top"><span className="mini-avatar blue">B</span><b>Buyer</b><small>Collaborative</small></div><div className="hero-seat seat-left"><span className="mini-avatar violet">M</span><b>Manager</b><small>Risk-averse</small></div><div className="hero-seat seat-right"><span className="mini-avatar rose">V</span><b>Vendor</b><small>Aggressive</small></div></div><div className="floating-note note-left"><span className="note-dot blue-dot"/> Different goals</div><div className="floating-note note-right"><Sparkles size={14}/> Smarter practice</div></div></section>
-    <section className="welcome-features" id="features"><div><Bot/><strong>AI participants</strong><span>Distinct roles and strategies</span></div><div><SlidersHorizontal/><strong>Flexible scenarios</strong><span>Pre-built or user-defined</span></div><div><BarChart3/><strong>Outcome insights</strong><span>Understand every decision</span></div></section><footer className="welcome-footer"><span>© 2026 Negotia AI</span><span>Built to make negotiation a skill you can practise.</span></footer></main>;
+  return (
+    <main className="welcome-page">
+      <nav className="welcome-nav">
+        <button className="brand" onClick={onStart}>
+          <span className="brand-mark"><Handshake size={22} /></span>
+          <span>negotia<span className="brand-ai">.ai</span></span>
+        </button>
+        <div className="welcome-links">
+          <a href="#features" onClick={onLearn}>Features</a>
+          <a href="#scenarios" onClick={onStart}>Scenarios</a>
+          <a href="#how" onClick={onLearn}>How it works</a>
+        </div>
+        <button className="btn btn-primary btn-small" onClick={onStart}>
+          Get started <ArrowRight size={16} />
+        </button>
+      </nav>
+      <section className="welcome-hero">
+        <div className="hero-copy">
+          <div className="hero-kicker"><span className="pulse-dot" /> GENERATIVE AI · NEGOTIATION PRACTICE</div>
+          <h1>Every great deal<br />starts with a <span>conversation.</span></h1>
+          <p className="hero-description">
+            Explore negotiation strategies, observe intelligent Gemini agents and practise making better decisions in a safe, repeatable environment.
+          </p>
+          <div className="hero-actions">
+            <button className="btn btn-primary" onClick={onStart}>Enter the arena <ArrowRight size={17} /></button>
+            <button className="btn btn-outline" onClick={onLearn}><Eye size={17} /> Explore features</button>
+          </div>
+          <div className="hero-proof">
+            <div className="proof-avatars"><span>B</span><span>V</span><span>M</span></div>
+            <div><strong>Multiple perspectives. One table.</strong><small>Simulate · Practise · Learn</small></div>
+          </div>
+        </div>
+        <div className="hero-visual">
+          <div className="hero-orbit orbit-one" />
+          <div className="hero-orbit orbit-two" />
+          <div className="hero-glow" />
+          <div className="hero-table">
+            <div className="table-center"><Handshake size={38} /><strong>NEGOTIA AI</strong><span>THE NEGOTIATION ARENA</span></div>
+            <div className="hero-seat seat-top"><span className="mini-avatar blue">B</span><b>Buyer</b><small>Collaborative</small></div>
+            <div className="hero-seat seat-left"><span className="mini-avatar violet">M</span><b>Manager</b><small>Risk-averse</small></div>
+            <div className="hero-seat seat-right"><span className="mini-avatar rose">V</span><b>Vendor</b><small>Aggressive</small></div>
+          </div>
+          <div className="floating-note note-left"><span className="note-dot blue-dot" /> Different goals</div>
+          <div className="floating-note note-right"><Sparkles size={14} /> Smarter practice</div>
+        </div>
+      </section>
+      <section className="welcome-features" id="features">
+        <div><Bot /><strong>AI participants</strong><span>Distinct roles and strategies</span></div>
+        <div><SlidersHorizontal /><strong>Flexible scenarios</strong><span>Pre-built or user-defined</span></div>
+        <div><BarChart3 /><strong>Outcome insights</strong><span>Understand every decision</span></div>
+      </section>
+      <footer className="welcome-footer">
+        <span>© 2026 Negotia AI</span>
+        <span>Built to make negotiation a skill you can practise.</span>
+      </footer>
+    </main>
+  );
 }
 
-function Dashboard({ sessions, onNew, onOpen }) {
-  const agreements = sessions.filter(s => s.status === 'Agreement reached').length;
-  const rate = sessions.length ? Math.round(agreements / sessions.length * 100) : 0;
-  return <div className="page-content"><section className="welcome-banner"><div><span className="eyebrow">YOUR WORKSPACE</span><h2>Welcome back, Rasool <span className="wave">✦</span></h2><p>Ready to explore a new perspective? Your next negotiation starts here.</p></div><button className="btn btn-primary" onClick={onNew}><Plus size={17}/> New negotiation</button><div className="banner-decoration">✳</div></section>
-    <section className="stat-grid"><Stat icon={<MessageSquare/>} label="Total sessions" value={sessions.length} tone="purple"/><Stat icon={<Trophy/>} label="Agreements reached" value={agreements} tone="green"/><Stat icon={<TrendingUp/>} label="Agreement rate" value={`${rate}%`} tone="blue"/><Stat icon={<Clock3/>} label="Avg. rounds" value={sessions.length ? (sessions.reduce((a,s)=>a+(s.rounds||0),0)/sessions.length).toFixed(1) : '—'} tone="amber"/></section>
-    <section className="mode-grid"><div className="mode-card simulation-mode"><div className="mode-icon"><Bot/></div><div><span className="eyebrow">OBSERVE</span><h3>Simulation mode</h3><p>Watch AI participants negotiate with one another and explore different strategies.</p></div><button className="btn btn-primary" onClick={()=>onNew('Simulation (AI vs AI)')}>Start simulation <ArrowRight size={16}/></button></div><div className="mode-card practice-mode"><div className="mode-icon"><Users/></div><div><span className="eyebrow">TAKE PART</span><h3>Practice mode</h3><p>Step into the conversation, make offers and practise responding to AI participants.</p></div><button className="btn btn-outline" onClick={()=>onNew('Practice (Human vs AI)')}>Start practising <ArrowRight size={16}/></button></div></section>
-    <section className="dashboard-lower"><div className="panel recent-panel"><div className="panel-heading"><div><h3>Recent negotiations</h3><p>Your latest sessions</p></div><button className="text-button" onClick={()=>onOpen('history')}>View all <ArrowRight size={15}/></button></div>{sessions.length ? <div className="table-wrap"><table><thead><tr><th>SCENARIO</th><th>MODE</th><th>RESULT</th><th>ROUNDS</th><th></th></tr></thead><tbody>{sessions.slice(0,5).map(s=><tr key={s.id}><td><strong>{s.title}</strong><small>{new Date(s.date).toLocaleDateString()}</small></td><td><span className="mode-tag">{s.mode}</span></td><td><Status status={s.status}/></td><td>{s.rounds || 0}</td><td><button className="row-action" onClick={()=>onOpen('outcome',s)}><ChevronRight size={17}/></button></td></tr>)}</tbody></table></div> : <EmptyState icon={<MessageSquare/>} title="No negotiations yet" text="Your completed sessions will appear here." action="Start your first negotiation" onClick={onNew}/>}</div>
-    <div className="quick-column"><div className="panel quick-panel"><h3>Quick actions</h3><button onClick={onNew}><span className="quick-icon purple"><Plus/></span><span><b>Create negotiation</b><small>Start from a template or custom idea</small></span><ChevronRight/></button><button onClick={()=>onOpen('reports')}><span className="quick-icon blue"><BarChart3/></span><span><b>View reports</b><small>Explore your session outcomes</small></span><ChevronRight/></button><button onClick={()=>onOpen('saved')}><span className="quick-icon green"><BookmarkIcon/></span><span><b>My scenarios</b><small>Return to saved scenarios</small></span><ChevronRight/></button></div><div className="tip-card"><Lightbulb size={19}/><div><b>Negotiation tip</b><p>Focus on the interests behind an offer, not just the number on the table.</p></div></div></div></section></div>;
+function Dashboard({ sessions, backendOnline, onNew, onOpen }) {
+  const agreements = sessions.filter((s) => s.status === 'Agreement reached').length;
+  const rate = sessions.length ? Math.round((agreements / sessions.length) * 100) : 0;
+  return (
+    <div className="page-content">
+      <section className="welcome-banner">
+        <div>
+          <span className="eyebrow">YOUR WORKSPACE · {backendOnline ? 'SQLITE + GEMINI LIVE' : 'BACKEND OFFLINE'}</span>
+          <h2>Welcome back, Rasool <span className="wave">✦</span></h2>
+          <p>Ready to explore a new perspective? Your next negotiation starts here.</p>
+        </div>
+        <button className="btn btn-primary" onClick={() => onNew()}><Plus size={17} /> New negotiation</button>
+        <div className="banner-decoration">✳</div>
+      </section>
+      <section className="stat-grid">
+        <Stat icon={<MessageSquare />} label="Total sessions" value={sessions.length} tone="purple" />
+        <Stat icon={<Trophy />} label="Agreements reached" value={agreements} tone="green" />
+        <Stat icon={<TrendingUp />} label="Agreement rate" value={`${rate}%`} tone="blue" />
+        <Stat
+          icon={<Clock3 />}
+          label="Avg. rounds"
+          value={sessions.length ? (sessions.reduce((a, s) => a + (s.rounds || 0), 0) / sessions.length).toFixed(1) : '—'}
+          tone="amber"
+        />
+      </section>
+      <section className="mode-grid">
+        <div className="mode-card simulation-mode">
+          <div className="mode-icon"><Bot /></div>
+          <div>
+            <span className="eyebrow">OBSERVE</span>
+            <h3>Simulation mode</h3>
+            <p>Watch live Gemini AI participants negotiate with one another and explore different strategies.</p>
+          </div>
+          <button className="btn btn-primary" onClick={() => onNew('Simulation (AI vs AI)')}>
+            Start simulation <ArrowRight size={16} />
+          </button>
+        </div>
+        <div className="mode-card practice-mode">
+          <div className="mode-icon"><Users /></div>
+          <div>
+            <span className="eyebrow">TAKE PART</span>
+            <h3>Practice mode</h3>
+            <p>Step into the conversation, make offers and practise responding to AI participants.</p>
+          </div>
+          <button className="btn btn-outline" onClick={() => onNew('Practice (Human vs AI)')}>
+            Start practising <ArrowRight size={16} />
+          </button>
+        </div>
+      </section>
+      <section className="dashboard-lower">
+        <div className="panel recent-panel">
+          <div className="panel-heading">
+            <div><h3>Recent negotiations</h3><p>{backendOnline ? 'Synced from SQLite (negotia.db)' : 'Local sessions'}</p></div>
+            <button className="text-button" onClick={() => onOpen('history')}>View all <ArrowRight size={15} /></button>
+          </div>
+          {sessions.length ? (
+            <div className="table-wrap">
+              <table>
+                <thead><tr><th>SCENARIO</th><th>MODE</th><th>RESULT</th><th>ROUNDS</th><th></th></tr></thead>
+                <tbody>
+                  {sessions.slice(0, 5).map((s) => (
+                    <tr key={s.id}>
+                      <td><strong>{s.title}</strong><small>{new Date(s.date).toLocaleDateString()}</small></td>
+                      <td><span className="mode-tag">{s.mode}</span></td>
+                      <td><Status status={s.status} /></td>
+                      <td>{s.rounds || 0}</td>
+                      <td><button className="row-action" onClick={() => onOpen('outcome', s)}><ChevronRight size={17} /></button></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <EmptyState
+              icon={<MessageSquare />}
+              title="No negotiations yet"
+              text="Your completed sessions will appear here."
+              action="Start your first negotiation"
+              onClick={() => onNew()}
+            />
+          )}
+        </div>
+        <div className="quick-column">
+          <div className="panel quick-panel">
+            <h3>Quick actions</h3>
+            <button onClick={() => onNew()}>
+              <span className="quick-icon purple"><Plus /></span>
+              <span><b>Create negotiation</b><small>Start from a template or custom idea</small></span>
+              <ChevronRight />
+            </button>
+            <button onClick={() => onOpen('reports')}>
+              <span className="quick-icon blue"><BarChart3 /></span>
+              <span><b>View reports</b><small>Explore your session outcomes</small></span>
+              <ChevronRight />
+            </button>
+            <button onClick={() => onOpen('saved')}>
+              <span className="quick-icon green"><BookmarkIcon /></span>
+              <span><b>My scenarios</b><small>Return to saved scenarios</small></span>
+              <ChevronRight />
+            </button>
+          </div>
+          <div className="tip-card">
+            <Lightbulb size={19} />
+            <div><b>Negotiation tip</b><p>Focus on the interests behind an offer, not just the number on the table.</p></div>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
 }
-function BookmarkIcon(){return <span className="bookmark-glyph">▤</span>}
-function Stat({icon,label,value,tone}){return <div className="stat-card"><div className={`stat-icon ${tone}`}>{icon}</div><div><span>{label}</span><strong>{value}</strong></div></div>}
-function Status({status}){return <span className={`status-pill ${status==='Agreement reached'?'success':'neutral'}`}><i/>{status}</span>}
-function EmptyState({icon,title,text,action,onClick}){return <div className="empty-state"><div className="empty-icon">{icon}</div><strong>{title}</strong><p>{text}</p>{action&&<button className="btn btn-outline btn-small" onClick={onClick}>{action} <ArrowRight size={14}/></button>}</div>}
+
+function BookmarkIcon() { return <span className="bookmark-glyph">▤</span>; }
+function Stat({ icon, label, value, tone }) {
+  return <div className="stat-card"><div className={`stat-icon ${tone}`}>{icon}</div><div><span>{label}</span><strong>{value}</strong></div></div>;
+}
+function Status({ status }) {
+  return <span className={`status-pill ${status === 'Agreement reached' ? 'success' : 'neutral'}`}><i />{status}</span>;
+}
+function EmptyState({ icon, title, text, action, onClick }) {
+  return (
+    <div className="empty-state">
+      <div className="empty-icon">{icon}</div>
+      <strong>{title}</strong>
+      <p>{text}</p>
+      {action && <button className="btn btn-outline btn-small" onClick={onClick}>{action} <ArrowRight size={14} /></button>}
+    </div>
+  );
+}
 
 function ScenarioSelection({ selected, onSelect, onCustom, onNext }) {
-  return <div className="page-content"><div className="page-intro"><div><span className="eyebrow">STEP 01 · CHOOSE YOUR SETTING</span><h2>What would you like to negotiate?</h2><p>Start with a ready-made scenario or describe a situation of your own.</p></div><div className="step-count">01 <span>/ 03</span></div></div>
-    <div className="section-heading"><div><h3>Pre-built scenarios</h3><p>Structured situations with ready-to-configure participants.</p></div><span className="subtle-count">3 TEMPLATES</span></div><div className="scenario-grid">{scenarioTemplates.map(s=><ScenarioCard key={s.id} scenario={s} selected={selected?.id===s.id} onClick={()=>onSelect(s)}/>)}</div>
-    <button className="custom-scenario-card" onClick={onCustom}><div className="custom-icon"><WandSparkles/></div><div><span className="eyebrow">MAKE IT YOUR OWN</span><h3>Custom scenario</h3><p>Describe any real-world situation that needs negotiation. We'll prepare a draft participant setup for you to review.</p></div><span className="custom-arrow"><ArrowRight/></span></button>
-    <div className="bottom-action"><span>{selected ? <><CheckCircle2 size={16}/> Selected: <b>{selected.title}</b></> : 'Select a scenario to continue.'}</span><button className="btn btn-primary" disabled={!selected} onClick={onNext}>Continue to setup <ArrowRight size={16}/></button></div>
-  </div>;
+  return (
+    <div className="page-content">
+      <div className="page-intro">
+        <div>
+          <span className="eyebrow">STEP 01 · CHOOSE YOUR SETTING</span>
+          <h2>What would you like to negotiate?</h2>
+          <p>Start with a ready-made scenario or describe a situation of your own.</p>
+        </div>
+        <div className="step-count">01 <span>/ 03</span></div>
+      </div>
+      <div className="section-heading">
+        <div><h3>Pre-built scenarios</h3><p>Structured situations with ready-to-configure participants.</p></div>
+        <span className="subtle-count">3 TEMPLATES</span>
+      </div>
+      <div className="scenario-grid">
+        {scenarioTemplates.map((s) => (
+          <ScenarioCard key={s.id} scenario={s} selected={selected?.id === s.id} onClick={() => onSelect(s)} />
+        ))}
+      </div>
+      <button className="custom-scenario-card" onClick={onCustom}>
+        <div className="custom-icon"><WandSparkles /></div>
+        <div>
+          <span className="eyebrow">MAKE IT YOUR OWN</span>
+          <h3>Custom scenario</h3>
+          <p>Describe any real-world situation that needs negotiation. We'll prepare a draft participant setup for you to review.</p>
+        </div>
+        <span className="custom-arrow"><ArrowRight /></span>
+      </button>
+      <div className="bottom-action">
+        <span>{selected ? <><CheckCircle2 size={16} /> Selected: <b>{selected.title}</b></> : 'Select a scenario to continue.'}</span>
+        <button className="btn btn-primary" disabled={!selected} onClick={onNext}>Continue to setup <ArrowRight size={16} /></button>
+      </div>
+    </div>
+  );
 }
 
 function CustomScenarioModal({ onClose, onCreate }) {
-  const [description,setDescription]=useState(''); const [count,setCount]=useState(3); const [error,setError]=useState('');
-  return <div className="modal-backdrop" onClick={onClose}><div className="modal-card" onClick={e=>e.stopPropagation()}><div className="modal-heading"><div><span className="eyebrow">CUSTOM SCENARIO BUILDER</span><h2>Describe your negotiation</h2></div><button className="icon-button" onClick={onClose}><X/></button></div><p className="modal-copy">Tell us what the situation is about. This demo will turn your description into an editable draft setup.</p><label className="field-label">SCENARIO DESCRIPTION</label><textarea className="textarea" rows="5" value={description} onChange={e=>{setDescription(e.target.value);setError('')}} placeholder="Example: I want to negotiate a partnership between two small businesses. One side wants to share resources while the other is concerned about costs and ownership..."/><div className="field-row"><div><label className="field-label">NUMBER OF PARTICIPANTS</label><select className="select-input" value={count} onChange={e=>setCount(Number(e.target.value))}>{[2,3,4,5,6].map(n=><option key={n}>{n}</option>)}</select></div><div className="field-hint"><Sparkles size={16}/> You can edit the generated roles and goals in the next step.</div></div>{error&&<p className="field-error">{error}</p>}<div className="modal-actions"><button className="btn btn-outline" onClick={onClose}>Cancel</button><button className="btn btn-primary" onClick={()=>description.trim().length<20?setError('Please provide at least 20 characters so the scenario has enough context.'):onCreate(description,count)}>Create draft scenario <ArrowRight size={16}/></button></div><small className="demo-note">Demo behaviour: scenario drafting uses local heuristics, not an LLM.</small></div></div>;
+  const [description, setDescription] = useState('');
+  const [count, setCount] = useState(3);
+  const [error, setError] = useState('');
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-heading">
+          <div><span className="eyebrow">CUSTOM SCENARIO BUILDER</span><h2>Describe your negotiation</h2></div>
+          <button className="icon-button" onClick={onClose}><X /></button>
+        </div>
+        <p className="modal-copy">Tell us what the situation is about. We'll build an editable participant setup powered by the Gemini backend.</p>
+        <label className="field-label">SCENARIO DESCRIPTION</label>
+        <textarea
+          className="textarea"
+          rows="5"
+          value={description}
+          onChange={(e) => { setDescription(e.target.value); setError(''); }}
+          placeholder="Example: Two teams are negotiating how to split cloud infrastructure ownership and budget..."
+        />
+        <div className="field-row">
+          <div>
+            <label className="field-label">NUMBER OF PARTICIPANTS</label>
+            <select className="select-input" value={count} onChange={(e) => setCount(Number(e.target.value))}>
+              {[2, 3, 4, 5, 6].map((n) => <option key={n}>{n}</option>)}
+            </select>
+          </div>
+          <div className="field-hint"><Sparkles size={16} /> You can edit the generated roles and personalities in the next step.</div>
+        </div>
+        {error && <p className="field-error">{error}</p>}
+        <div className="modal-actions">
+          <button className="btn btn-outline" onClick={onClose}>Cancel</button>
+          <button
+            className="btn btn-primary"
+            onClick={() => description.trim().length < 20
+              ? setError('Please provide at least 20 characters so the scenario has enough context.')
+              : onCreate(description, count)}
+          >
+            Create draft scenario <ArrowRight size={16} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function ScenarioSetup({ scenario, setup, setSetup, onBack, onNext }) {
-  return <div className="page-content"><WizardHeader step={1} title="Set up your negotiation" subtitle="Choose how the session will run before configuring each participant."/><div className="setup-layout"><div className="panel setup-form"><div className="selected-scenario-strip"><div className="scenario-mini-icon"><Handshake/></div><div><span className="eyebrow">SELECTED SCENARIO</span><strong>{scenario.title}</strong><small>{scenario.description}</small></div><span className="ready-tag">Ready</span></div><div className="form-grid"><div className="form-field"><label>NUMBER OF PARTICIPANTS</label><select className="select-input" value={setup.participants} onChange={e=>setSetup({...setup,participants:Number(e.target.value)})}>{[2,3,4,5,6].map(n=><option key={n} value={n}>{n} participants</option>)}</select><small>Includes AI and human participants.</small></div><div className="form-field"><label>NEGOTIATION MODE</label><select className="select-input" value={setup.mode} onChange={e=>setSetup({...setup,mode:e.target.value})}><option>Simulation (AI vs AI)</option><option>Practice (Human vs AI)</option></select><small>Choose whether you observe or participate.</small></div><div className="form-field"><label>MAXIMUM ROUNDS</label><select className="select-input" value={setup.rounds} onChange={e=>setSetup({...setup,rounds:Number(e.target.value)})}>{[5,8,10,12,15,20].map(n=><option key={n} value={n}>{n} rounds</option>)}</select><small>The session ends when a stop condition is met.</small></div><div className="form-field"><label>DIFFICULTY</label><select className="select-input" value={setup.difficulty} onChange={e=>setSetup({...setup,difficulty:e.target.value})}><option>Beginner</option><option>Medium</option><option>Advanced</option></select><small>Controls the complexity of demo strategies.</small></div></div><div className="form-field full-field"><label>ADDITIONAL CONTEXT <span>OPTIONAL</span></label><textarea className="textarea" rows="3" value={setup.context} onChange={e=>setSetup({...setup,context:e.target.value})} placeholder="Add details that may help participants understand the situation..."/></div><div className="form-footer"><button className="btn btn-outline" onClick={onBack}><ArrowLeft size={16}/> Back</button><button className="btn btn-primary" onClick={onNext}>Configure agents <ArrowRight size={16}/></button></div></div><aside className="setup-aside"><div className="panel"><span className="eyebrow">SESSION PREVIEW</span><h3>{scenario.title}</h3><div className="preview-line"><Users/><span>{setup.participants} participants</span></div><div className="preview-line"><Bot/><span>{setup.mode}</span></div><div className="preview-line"><Clock3/><span>Up to {setup.rounds} rounds</span></div><div className="preview-line"><Target/><span>{setup.difficulty} difficulty</span></div><div className="aside-divider"/><span className="field-label">NEGOTIATION VARIABLES</span><div className="variable-list">{scenario.variables.map(v=><span key={v}>{v}</span>)}</div></div><div className="info-note"><CircleHelp size={18}/><p><b>What happens next?</b><br/>You'll review each participant's role, goal, constraints and negotiation personality.</p></div></aside></div></div>;
+  return (
+    <div className="page-content">
+      <WizardHeader step={1} title="Set up your negotiation" subtitle="Choose how the session will run before configuring each participant." />
+      <div className="setup-layout">
+        <div className="panel setup-form">
+          <div className="selected-scenario-strip">
+            <div className="scenario-mini-icon"><Handshake /></div>
+            <div><span className="eyebrow">SELECTED SCENARIO</span><strong>{scenario.title}</strong><small>{scenario.description}</small></div>
+            <span className="ready-tag">Ready</span>
+          </div>
+          <div className="form-grid">
+            <div className="form-field">
+              <label>NUMBER OF PARTICIPANTS</label>
+              <select className="select-input" value={setup.participants} onChange={(e) => setSetup({ ...setup, participants: Number(e.target.value) })}>
+                {[2, 3, 4, 5, 6].map((n) => <option key={n} value={n}>{n} participants</option>)}
+              </select>
+              <small>Includes AI and human participants.</small>
+            </div>
+            <div className="form-field">
+              <label>NEGOTIATION MODE</label>
+              <select className="select-input" value={setup.mode} onChange={(e) => setSetup({ ...setup, mode: e.target.value })}>
+                <option>Simulation (AI vs AI)</option>
+                <option>Practice (Human vs AI)</option>
+              </select>
+              <small>Choose whether you observe or participate.</small>
+            </div>
+            <div className="form-field">
+              <label>MAXIMUM ROUNDS</label>
+              <select className="select-input" value={setup.rounds} onChange={(e) => setSetup({ ...setup, rounds: Number(e.target.value) })}>
+                {[3, 5, 6, 8, 10, 12].map((n) => <option key={n} value={n}>{n} rounds</option>)}
+              </select>
+              <small>The session ends when agreement, walk-away, or max rounds is reached.</small>
+            </div>
+            <div className="form-field">
+              <label>DIFFICULTY</label>
+              <select className="select-input" value={setup.difficulty} onChange={(e) => setSetup({ ...setup, difficulty: e.target.value })}>
+                <option>Beginner</option><option>Medium</option><option>Advanced</option>
+              </select>
+              <small>Passed as strategic context to agents.</small>
+            </div>
+          </div>
+          <div className="form-field full-field">
+            <label>ADDITIONAL CONTEXT <span>OPTIONAL</span></label>
+            <textarea
+              className="textarea"
+              rows="3"
+              value={setup.context}
+              onChange={(e) => setSetup({ ...setup, context: e.target.value })}
+              placeholder="Add details that may help participants understand the situation..."
+            />
+          </div>
+          <div className="form-footer">
+            <button className="btn btn-outline" onClick={onBack}><ArrowLeft size={16} /> Back</button>
+            <button className="btn btn-primary" onClick={onNext}>Configure agents <ArrowRight size={16} /></button>
+          </div>
+        </div>
+        <aside className="setup-aside">
+          <div className="panel">
+            <span className="eyebrow">SESSION PREVIEW</span>
+            <h3>{scenario.title}</h3>
+            <div className="preview-line"><Users /><span>{setup.participants} participants</span></div>
+            <div className="preview-line"><Bot /><span>{setup.mode}</span></div>
+            <div className="preview-line"><Clock3 /><span>Up to {setup.rounds} rounds</span></div>
+            <div className="preview-line"><Target /><span>{setup.difficulty} difficulty</span></div>
+            <div className="aside-divider" />
+            <span className="field-label">NEGOTIATION VARIABLES</span>
+            <div className="variable-list">{scenario.variables.map((v) => <span key={v}>{v}</span>)}</div>
+          </div>
+          <div className="info-note">
+            <CircleHelp size={18} />
+            <p><b>What happens next?</b><br />You'll review each participant's role, goal, constraints and negotiation personality.</p>
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
 }
-function WizardHeader({step,title,subtitle}){return <div className="wizard-header"><div><div className="wizard-steps"><span className={step>=1?'current':''}>1 <small>Scenario setup</small></span><i/><span className={step>=2?'current':''}>2 <small>Agent configuration</small></span><i/><span className={step>=3?'current':''}>3 <small>Review & start</small></span></div><h2>{title}</h2><p>{subtitle}</p></div><div className="step-count">0{step} <span>/ 03</span></div></div>}
+
+function WizardHeader({ step, title, subtitle }) {
+  return (
+    <div className="wizard-header">
+      <div>
+        <div className="wizard-steps">
+          <span className={step >= 1 ? 'current' : ''}>1 <small>Scenario setup</small></span><i />
+          <span className={step >= 2 ? 'current' : ''}>2 <small>Agent configuration</small></span><i />
+          <span className={step >= 3 ? 'current' : ''}>3 <small>Review & start</small></span>
+        </div>
+        <h2>{title}</h2>
+        <p>{subtitle}</p>
+      </div>
+      <div className="step-count">0{step} <span>/ 03</span></div>
+    </div>
+  );
+}
 
 function AgentConfiguration({ agents, setAgents, setup, scenario, onBack, onStart }) {
-  const change = (id,personality) => setAgents(prev=>prev.map(a=>a.id===id?{...a,personality}:a));
-  const [humanAgent,setHumanAgent]=useState('buyer');
-  return <div className="page-content"><WizardHeader step={2} title="Meet your participants" subtitle="Review each role and choose the personality that shapes how they negotiate."/><div className="config-summary"><div><span className="eyebrow">SCENARIO</span><strong>{scenario.title}</strong></div><div><span className="eyebrow">SESSION</span><strong>{setup.mode} · {setup.participants} participants</strong></div><div><span className="eyebrow">MAXIMUM ROUNDS</span><strong>{setup.rounds}</strong></div></div>{setup.mode.startsWith('Practice')&&<div className="practice-banner"><Users size={18}/><div><b>Choose your role</b><p>In Practice Mode, one participant is controlled by you. The remaining participants are demo AI agents.</p></div><select value={humanAgent} onChange={e=>setHumanAgent(e.target.value)}>{agents.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></div>}<div className="section-heading"><div><h3>Participant configuration</h3><p>Roles and constraints are pre-filled from the scenario. Personalities can be changed.</p></div><span className="subtle-count">{agents.length} PARTICIPANTS</span></div><div className="agent-grid">{agents.map((a,i)=><AgentCard key={a.id} agent={a} index={i} onPersonalityChange={change}/>)}</div><div className="personality-guide"><div><Flame/><b>Aggressive</b><span>Firm positions, smaller concessions</span></div><div><Handshake/><b>Collaborative</b><span>Flexible, seeks mutual value</span></div><div><ShieldCheck/><b>Risk-averse</b><span>Cautious, evaluates uncertainty</span></div></div><div className="bottom-action"><button className="btn btn-outline" onClick={onBack}><ArrowLeft size={16}/> Back to setup</button><button className="btn btn-primary" onClick={()=>onStart(humanAgent)}>Review and start <ArrowRight size={16}/></button></div></div>;
+  const change = (id, personality) => setAgents((prev) => prev.map((a) => (a.id === id ? { ...a, personality } : a)));
+  const [humanAgent, setHumanAgent] = useState(agents[0]?.id || 'buyer');
+
+  useEffect(() => {
+    if (agents.length && !agents.some((a) => a.id === humanAgent)) {
+      setHumanAgent(agents[0].id);
+    }
+  }, [agents, humanAgent]);
+
+  return (
+    <div className="page-content">
+      <WizardHeader step={2} title="Meet your participants" subtitle="Review each role and choose the personality that shapes how they negotiate." />
+      <div className="config-summary">
+        <div><span className="eyebrow">SCENARIO</span><strong>{scenario.title}</strong></div>
+        <div><span className="eyebrow">SESSION</span><strong>{setup.mode} · {setup.participants} participants</strong></div>
+        <div><span className="eyebrow">MAXIMUM ROUNDS</span><strong>{setup.rounds}</strong></div>
+      </div>
+      {setup.mode.startsWith('Practice') && (
+        <div className="practice-banner">
+          <Users size={18} />
+          <div>
+            <b>Choose your role</b>
+            <p>In Practice Mode, you control one participant while Gemini AI plays the remaining participants.</p>
+          </div>
+          <select value={humanAgent} onChange={(e) => setHumanAgent(e.target.value)}>
+            {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </select>
+        </div>
+      )}
+      <div className="section-heading">
+        <div><h3>Participant configuration</h3><p>Roles and constraints are pre-filled from the scenario. Personalities can be changed.</p></div>
+        <span className="subtle-count">{agents.length} PARTICIPANTS</span>
+      </div>
+      <div className="agent-grid">
+        {agents.map((a, i) => <AgentCard key={a.id} agent={a} index={i} onPersonalityChange={change} />)}
+      </div>
+      <div className="personality-guide">
+        <div><Flame /><b>Aggressive</b><span>Firm positions, smaller concessions</span></div>
+        <div><Handshake /><b>Collaborative</b><span>Flexible, seeks mutual value</span></div>
+        <div><ShieldCheck /><b>Risk-averse</b><span>Cautious, evaluates uncertainty</span></div>
+      </div>
+      <div className="bottom-action">
+        <button className="btn btn-outline" onClick={onBack}><ArrowLeft size={16} /> Back to setup</button>
+        <button className="btn btn-primary" onClick={() => onStart(humanAgent)}>Start live negotiation <ArrowRight size={16} /></button>
+      </div>
+    </div>
+  );
 }
 
-function NegotiationArena({ scenario, agents, setup, onFinish, onBack, onSaveSession }) {
-  const [messages,setMessages]=useState([]); const [input,setInput]=useState(''); const [round,setRound]=useState(1); const [active,setActive]=useState(0); const [paused,setPaused]=useState(false); const [finished,setFinished]=useState(false);
-  useEffect(()=>{setMessages([{id:1,agent:agents[0],text:`I'd like to open with ${formatOffer(agents[0],scenario)}. I'm interested in finding terms that work for everyone.`,time:'10:02 AM',type:'offer'}]);},[]);
-  const addMessage = (agent,text,type='message') => setMessages(prev=>[...prev,{id:Date.now()+Math.random(),agent,text,time:new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}),type}]);
-  const nextAgent = (from) => agents[(from+1)%agents.length];
-  const makeReply = (agent,previous) => {
-    const p=agent.personality;
-    if(p==='Aggressive') return `I appreciate the proposal, but it is below what I can accept. I can move slightly, but I need stronger terms to proceed.`;
-    if(p==='Risk-averse') return `Before I agree, I'd like to understand the risks and make sure the proposed terms are realistic and clearly defined.`;
-    return `I see where you're coming from. Perhaps we can explore a middle ground that addresses both sides' priorities.`;
+function NegotiationArena({ scenario, agents, setup, humanAgentId, onFinish, onSaveSession }) {
+  const isPractice = setup.mode.startsWith('Practice');
+  const [backendData, setBackendData] = useState(null);
+  const [input, setInput] = useState('');
+  const [paused, setPaused] = useState(false);
+  const [thinking, setThinking] = useState(false);
+  const [error, setError] = useState('');
+
+  const startedRef = useRef(false);
+  const mountedRef = useRef(true);
+  const savedCompletionRef = useRef(false);
+  const messagesEndRef = useRef(null);
+
+  const sessionId = backendData?.session_id;
+  const status = backendData?.status || 'ongoing';
+  const finished = status !== 'ongoing';
+  const round = backendData?.current_round || 1;
+  const activeIndex = backendData?.current_agent_index ?? 0;
+  const activeAgent = agents[activeIndex] || agents[0];
+  const isHumanTurn = isPractice && !finished && activeAgent?.id === humanAgentId;
+
+  const uiSession = useMemo(() => {
+    if (!backendData) return null;
+    return mapBackendSessionToUi(backendData, agents, isPractice ? 'Practice' : 'Simulation');
+  }, [backendData, agents, isPractice]);
+
+  const messages = uiSession?.messages || [];
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }, [messages.length]);
+
+  // 1. Initialize live session on the FastAPI backend
+  useEffect(() => {
+    mountedRef.current = true;
+    if (!startedRef.current) {
+      startedRef.current = true;
+      setThinking(true);
+      setError('');
+      const payload = {
+        scenario_id: scenario.id,
+        scenario_name: scenario.title,
+        max_rounds: setup.rounds,
+        mode: isPractice ? 'Practice' : 'Simulation',
+        context: [setup.context, `Difficulty level: ${setup.difficulty}`].filter(Boolean).join(' | '),
+        agents: agents.map((a) => ({
+          agent_id: a.id,
+          name: a.name,
+          role: a.role,
+          goals: a.goal ? [a.goal] : [],
+          personality: a.personality,
+          color: a.color,
+        })),
+      };
+      startNegotiation(payload)
+        .then((data) => {
+          if (mountedRef.current) setBackendData(data);
+        })
+        .catch((err) => {
+          if (mountedRef.current) {
+            setError(`Cannot connect to FastAPI backend at http://127.0.0.1:8000 (${err.message}). Make sure Uvicorn is running.`);
+          }
+        })
+        .finally(() => {
+          if (mountedRef.current) setThinking(false);
+        });
+    }
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // 2. Run one Gemini turn
+  const runNextAiStep = async () => {
+    if (!sessionId || finished || thinking) return;
+    setThinking(true);
+    setError('');
+    try {
+      const updated = await stepNegotiation(sessionId);
+      if (mountedRef.current) setBackendData(updated);
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(err.message);
+        setPaused(true);
+      }
+    } finally {
+      if (mountedRef.current) setThinking(false);
+    }
   };
-  const advance = (text, human=false) => {
-    if(paused||finished) return;
-    const speaker=human?agents[active]:agents[active];
-    addMessage(speaker,text,human?'human':'message');
-    const next=nextAgent(active); const nextIndex=agents.findIndex(a=>a.id===next.id); setActive(nextIndex);
-    const reply=makeReply(next,text); setTimeout(()=>{addMessage(next,reply,'message');setActive((nextIndex+1)%agents.length);setRound(r=>r+1);},350);
+
+  // 3. Auto-advance AI turns smoothly
+  useEffect(() => {
+    if (!sessionId || finished || paused || thinking || isHumanTurn || error) return;
+    const timer = setTimeout(() => {
+      runNextAiStep();
+    }, 750);
+    return () => clearTimeout(timer);
+  }, [sessionId, finished, paused, thinking, isHumanTurn, messages.length, error]);
+
+  // 4. Sync completed session into Dashboard/History once finished
+  useEffect(() => {
+    if (finished && uiSession && !savedCompletionRef.current) {
+      savedCompletionRef.current = true;
+      onSaveSession(uiSession);
+    }
+  }, [finished, uiSession]);
+
+  const handleHumanSubmit = async (customAction = null, customMessage = null) => {
+    const text = (customMessage ?? input).trim();
+    if (!sessionId || !text || thinking || finished) return;
+    setThinking(true);
+    setError('');
+    setInput('');
+    try {
+      const updated = await sendHumanMove(sessionId, {
+        sender_id: humanAgentId,
+        message: text,
+        action: customAction,
+      });
+      if (mountedRef.current) setBackendData(updated);
+    } catch (err) {
+      if (mountedRef.current) setError(err.message);
+    } finally {
+      if (mountedRef.current) setThinking(false);
+    }
   };
-  const send = () => {if(!input.trim()||finished)return;advance(input.trim(),true);setInput('');};
-  const finish = (status='Agreement reached') => {setFinished(true);const session={id:Date.now(),title:scenario.title,mode:setup.mode.startsWith('Practice')?'Practice':'Simulation',status,rounds:round,date:new Date().toISOString(),messages,agents,scenarioId:scenario.id};onSaveSession(session);onFinish(session);};
-  const displayAgents=agents;
-  return <div className="page-content arena-page"><div className="arena-heading"><div><span className="eyebrow">LIVE SESSION</span><h2>Negotiation arena <span className="live-tag"><i/> {setup.mode.startsWith('Practice')?'PRACTICE':'SIMULATION'} MODE</span></h2><p>{scenario.title} · {agents.length} participants</p></div><div className="round-counter"><span>ROUND</span><strong>{round} <small>/ {setup.rounds}</small></strong></div></div><div className="arena-layout"><section className="arena-main"><div className="table-stage"><div className="stage-topline"><span><span className="live-pulse"/> LIVE NEGOTIATION</span><span>{paused?'PAUSED':'SESSION IN PROGRESS'}</span></div><div className="table-scene"><div className="table-outer-ring"/><div className="negotiation-table"><div className="table-logo"><Handshake size={30}/><b>NEGOTIA AI</b><small>THE TABLE IS OPEN</small></div></div>{displayAgents.map((a,i)=>{const positions=['seat-top','seat-left','seat-right','seat-bottom','seat-upper-left','seat-upper-right'];const latest=[...messages].reverse().find(m=>m.agent?.id===a.id);return <div key={a.id} className={`table-participant ${positions[i]||positions[i%6]} ${active===i?'speaking':''}`}><div className={`minimal-avatar ${a.color||'blue'}`}>{a.name.split(' ').map(w=>w[0]).join('').slice(0,2)}</div><div className="participant-label"><b>{a.name}</b><small>{a.personality}</small></div>{latest&&<div className="speech-bubble"><span>{latest.text.length>105?latest.text.slice(0,102)+'…':latest.text}</span></div>}</div>})}</div><div className="stage-footer"><span><span className="turn-indicator"/> {paused?'Session paused':`${agents[active]?.name || 'Next participant'} is next to respond`}</span><span>{messages.length} messages exchanged</span></div></div><div className="arena-controls"><button className="btn btn-outline btn-small" onClick={()=>setPaused(!paused)}>{paused?<Play size={15}/>:<Pause size={15}/>} {paused?'Resume':'Pause'}</button><button className="btn btn-danger-outline btn-small" onClick={()=>finish('No agreement')}><Square size={14}/> End negotiation</button><button className="btn btn-primary btn-small" onClick={()=>finish('Agreement reached')}><CheckCircle2 size={15}/> Complete demo</button></div></section>
-    <aside className="conversation-panel"><div className="conversation-header"><div><h3>Conversation</h3><p>Live negotiation transcript</p></div><span className="chat-count">{messages.length}</span></div><div className="conversation-messages">{messages.map(m=><div className="chat-message" key={m.id}><div className={`chat-avatar ${m.agent?.color||'blue'}`}>{m.agent?.name?.slice(0,1)||'?'}</div><div className="chat-body"><div className="chat-meta"><b>{m.agent?.name||'Participant'}</b><time>{m.time}</time></div><p>{m.text}</p></div></div>)}</div><div className="chat-composer"><textarea value={input} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send()}}} placeholder={setup.mode.startsWith('Practice')?'Type your offer or response…':'Add an observation (demo)…'} rows="2"/><button className="send-button" onClick={send} disabled={!input.trim()}><Send size={17}/></button></div><div className="chat-footnote">Demo responses are scripted locally. No AI service is connected.</div></aside></div><div className="arena-metrics"><div><span>PARTICIPANTS</span><b>{agents.length}</b></div><div><span>ROUNDS</span><b>{round} / {setup.rounds}</b></div><div><span>STATUS</span><b className="text-green">In progress</b></div><div><span>NEGOTIATION VARIABLES</span><b>{scenario.variables.length}</b></div></div></div>;
+
+  const handleFinish = async (desiredStatus = 'agreement') => {
+    if (finished && uiSession) {
+      onFinish(uiSession);
+      return;
+    }
+    if (!sessionId) return;
+    setPaused(true);
+    try {
+      const ended = await endNegotiation(sessionId, desiredStatus);
+      const mapped = mapBackendSessionToUi(ended, agents, isPractice ? 'Practice' : 'Simulation');
+      onSaveSession(mapped);
+      onFinish(mapped);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  return (
+    <div className="page-content arena-page">
+      <div className="arena-heading">
+        <div>
+          <span className="eyebrow">LIVE GEMINI SESSION</span>
+          <h2>
+            Negotiation arena{' '}
+            <span className="live-tag"><i /> {isPractice ? 'PRACTICE' : 'SIMULATION'} MODE</span>
+          </h2>
+          <p>{scenario.title} · {agents.length} participants</p>
+        </div>
+        <div className="round-counter">
+          <span>ROUND</span>
+          <strong>{round} <small>/ {setup.rounds}</small></strong>
+        </div>
+      </div>
+
+      {error && (
+        <div className="info-note" style={{ borderColor: '#fca5a5', background: '#fef2f2', color: '#991b1b', marginBottom: 16 }}>
+          <p style={{ margin: 0, flex: 1 }}><b>Backend error:</b> {error}</p>
+          {sessionId && !finished && (
+            <button
+              className="btn btn-outline btn-small"
+              onClick={() => { setError(''); setPaused(false); }}
+            >
+              <RefreshCw size={14} /> Retry turn
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="arena-layout">
+        <section className="arena-main">
+          <div className="table-stage">
+            <div className="stage-topline">
+              <span><span className="live-pulse" /> {finished ? mapStatusLabel(status).toUpperCase() : 'LIVE NEGOTIATION'}</span>
+              <span>
+                {finished
+                  ? (backendData?.outcome_reason || 'Session finished')
+                  : paused
+                    ? 'PAUSED'
+                    : thinking
+                      ? `${activeAgent?.name || 'Agent'} is reasoning...`
+                      : isHumanTurn
+                        ? 'YOUR TURN'
+                        : 'AI IN PROGRESS'}
+              </span>
+            </div>
+            <div className="table-scene">
+              <div className="table-outer-ring" />
+              <div className="negotiation-table">
+                <div className="table-logo">
+                  <Handshake size={30} />
+                  <b>NEGOTIA AI</b>
+                  <small>{finished ? mapStatusLabel(status).toUpperCase() : 'GEMINI FLASH LIVE'}</small>
+                </div>
+              </div>
+              {agents.map((a, i) => {
+                const positions = ['seat-top', 'seat-left', 'seat-right', 'seat-bottom', 'seat-upper-left', 'seat-upper-right'];
+                const latest = [...messages].reverse().find((m) => m.sender_id === a.id);
+                const isSpeaking = !finished && activeIndex === i;
+                return (
+                  <div
+                    key={a.id}
+                    className={`table-participant ${positions[i] || positions[i % 6]} ${isSpeaking ? 'speaking' : ''}`}
+                  >
+                    <div className={`minimal-avatar ${a.color || 'blue'}`}>
+                      {a.name.split(' ').map((w) => w[0]).join('').slice(0, 2)}
+                    </div>
+                    <div className="participant-label">
+                      <b>{a.name}{isPractice && a.id === humanAgentId ? ' (You)' : ''}</b>
+                      <small>{a.personality}</small>
+                    </div>
+                    {latest && (
+                      <div className="speech-bubble">
+                        <span>{latest.text.length > 105 ? `${latest.text.slice(0, 102)}…` : latest.text}</span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <div className="stage-footer">
+              <span>
+                <span className="turn-indicator" />{' '}
+                {finished
+                  ? backendData?.outcome_reason || 'Negotiation complete'
+                  : paused
+                    ? 'Session paused'
+                    : thinking
+                      ? `Waiting for ${activeAgent?.name} (Gemini Flash)…`
+                      : isHumanTurn
+                        ? `Your turn as ${activeAgent?.name} — enter your response`
+                        : `${activeAgent?.name || 'Next participant'} is next`}
+              </span>
+              <span>{messages.length} messages exchanged</span>
+            </div>
+          </div>
+
+          <div className="arena-controls">
+            {!finished ? (
+              <>
+                <button className="btn btn-outline btn-small" onClick={() => setPaused(!paused)}>
+                  {paused ? <Play size={15} /> : <Pause size={15} />} {paused ? 'Resume' : 'Pause'}
+                </button>
+                <button className="btn btn-danger-outline btn-small" onClick={() => handleFinish('breakdown')}>
+                  <Square size={14} /> End negotiation
+                </button>
+                <button className="btn btn-primary btn-small" onClick={() => handleFinish('agreement')}>
+                  <CheckCircle2 size={15} /> Mark agreement
+                </button>
+              </>
+            ) : (
+              <button className="btn btn-primary btn-small" onClick={() => onFinish(uiSession)}>
+                <BarChart3 size={15} /> View outcome report <ArrowRight size={15} />
+              </button>
+            )}
+          </div>
+        </section>
+
+        <aside className="conversation-panel">
+          <div className="conversation-header">
+            <div><h3>Conversation</h3><p>Live backend transcript</p></div>
+            <span className="chat-count">{messages.length}</span>
+          </div>
+          <div className="conversation-messages">
+            {messages.length === 0 && (
+              <div className="chat-message">
+                <div className="chat-body">
+                  <p style={{ opacity: 0.7 }}>{thinking ? 'Starting Gemini negotiation session…' : 'Waiting for opening offer…'}</p>
+                </div>
+              </div>
+            )}
+            {messages.map((m) => (
+              <div className="chat-message" key={m.id}>
+                <div className={`chat-avatar ${m.agent?.color || 'blue'}`}>{m.agent?.name?.slice(0, 1) || '?'}</div>
+                <div className="chat-body">
+                  <div className="chat-meta">
+                    <b>{m.agent?.name || 'Participant'}</b>
+                    <time>
+                      R{m.round} · {String(m.decision || 'move').toUpperCase()}
+                      {m.offerAmount != null ? ` (${formatUnitValue(m.offerAmount, uiSession?.unit)})` : ''}
+                    </time>
+                  </div>
+                  <p>{m.text}</p>
+                </div>
+              </div>
+            ))}
+            <div ref={messagesEndRef} />
+          </div>
+
+          {isPractice && isHumanTurn && !finished && (
+            <div style={{ display: 'flex', gap: 8, padding: '8px 14px 0', flexWrap: 'wrap' }}>
+              <button
+                className="btn btn-outline btn-small"
+                disabled={thinking}
+                onClick={() => handleHumanSubmit('accept', 'I accept the latest proposal.')}
+              >
+                <CheckCircle2 size={14} /> Accept latest
+              </button>
+              <button
+                className="btn btn-danger-outline btn-small"
+                disabled={thinking}
+                onClick={() => handleHumanSubmit('walk_away', 'This exceeds my limits. I have to walk away.')}
+              >
+                <Square size={13} /> Walk away
+              </button>
+            </div>
+          )}
+
+          <div className="chat-composer">
+            <textarea
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              disabled={!isPractice || !isHumanTurn || finished || thinking}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  handleHumanSubmit();
+                }
+              }}
+              placeholder={
+                !isPractice
+                  ? 'AI vs AI simulation running live via FastAPI + Gemini…'
+                  : isHumanTurn
+                    ? 'Type your offer (include a number, e.g. 92000) or response…'
+                    : 'Waiting for AI participant to respond…'
+              }
+              rows="2"
+            />
+            <button
+              className="send-button"
+              onClick={() => handleHumanSubmit()}
+              disabled={!isPractice || !isHumanTurn || !input.trim() || thinking || finished}
+            >
+              <Send size={17} />
+            </button>
+          </div>
+          <div className="chat-footnote">
+            Connected to FastAPI + Gemini Flash · Saved automatically to SQLite (`negotia.db`).
+          </div>
+        </aside>
+      </div>
+
+      <div className="arena-metrics">
+        <div><span>PARTICIPANTS</span><b>{agents.length}</b></div>
+        <div><span>ROUNDS</span><b>{round} / {setup.rounds}</b></div>
+        <div><span>STATUS</span><b className="text-green">{mapStatusLabel(status)}</b></div>
+        <div><span>MEDIATOR HINTS</span><b>{backendData?.mediator_interventions || 0}</b></div>
+      </div>
+    </div>
+  );
 }
-function formatOffer(agent,scenario){if(scenario.id==='vendor')return money(agent.initialOffer||80000);if(scenario.id==='job')return `₹${agent.initialOffer||9} LPA`;return `₹${agent.initialOffer||4} lakh`;}
 
 function OutcomeReport({ session, onNew, onDashboard }) {
-  const chartData=[{round:'R1',buyer:80000,vendor:110000},{round:'R2',buyer:85000,vendor:100000},{round:'R3',buyer:90000,vendor:95000},{round:'R4',buyer:92000,vendor:93000}];
-  const [tab,setTab]=useState('Overview');
-  return <div className="page-content report-page"><div className="report-heading"><div><span className="eyebrow">SESSION SUMMARY</span><h2>Negotiation outcome</h2><p>{session?.title||'Vendor Pricing Negotiation'} · {session?.mode||'Simulation'} mode</p></div><Status status={session?.status||'Agreement reached'}/></div><div className="report-tabs">{['Overview','Concession analysis','Agent performance','Transcript'].map(t=><button className={tab===t?'active':''} onClick={()=>setTab(t)} key={t}>{t}</button>)}</div>{tab==='Overview'&&<><div className="agreement-banner"><div className="agreement-icon"><Trophy/></div><div><span>DEMO OUTCOME</span><h3>Negotiation completed</h3><p>This is a sample outcome for demonstrating the report interface.</p></div><div className="agreement-value"><small>ILLUSTRATIVE FINAL PRICE</small><strong>₹92,000</strong></div></div><div className="report-stat-grid"><Stat icon={<Clock3/>} label="Rounds completed" value={session?.rounds||4} tone="purple"/><Stat icon={<Users/>} label="Participants" value={session?.agents?.length||3} tone="blue"/><Stat icon={<Handshake/>} label="Concessions tracked" value="6" tone="green"/><Stat icon={<Target/>} label="Outcome" value="Demo" tone="amber"/></div><div className="report-grid"><div className="panel chart-panel"><div className="panel-heading"><div><h3>Offer movement</h3><p>Illustrative offer values across rounds</p></div><span className="chart-legend"><i className="legend-blue"/> Buyer <i className="legend-purple"/> Vendor</span></div><div className="chart-wrap"><ResponsiveContainer width="100%" height="100%"><LineChart data={chartData} margin={{top:10,right:15,left:0,bottom:0}}><CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf0f7"/><XAxis dataKey="round" axisLine={false} tickLine={false} tick={{fill:'#8b91a7',fontSize:12}}/><YAxis axisLine={false} tickLine={false} tick={{fill:'#8b91a7',fontSize:11}} tickFormatter={v=>`${v/1000}k`}/><Tooltip formatter={v=>money(v)}/><Line type="monotone" dataKey="buyer" stroke="#4389e8" strokeWidth={3} dot={{r:4}}/><Line type="monotone" dataKey="vendor" stroke="#8b5cf6" strokeWidth={3} dot={{r:4}}/></LineChart></ResponsiveContainer></div></div><div className="panel takeaway-panel"><h3>Key takeaways</h3><ul><li><CheckCircle2/> Offers moved closer over successive rounds.</li><li><CheckCircle2/> Participants explored alternative terms.</li><li><CheckCircle2/> Constraints remained central to decisions.</li><li><Lightbulb/> Consider non-price terms to create more value.</li></ul></div></div></>}{tab==='Concession analysis'&&<div className="panel detail-panel"><h3>Concession analysis</h3><p className="panel-subtitle">Illustrative changes in each participant's position.</p><div className="concession-row"><div><b>Buyer</b><small>Initial ₹80,000 → Final ₹92,000</small></div><strong className="text-blue">+₹12,000</strong></div><div className="concession-row"><div><b>Vendor</b><small>Initial ₹1,10,000 → Final ₹92,000</small></div><strong className="text-purple">−₹18,000</strong></div><div className="info-note"><Lightbulb/><p>Concession size alone does not determine negotiation quality. Evaluate it against each agent's objectives and reservation limits.</p></div></div>}{tab==='Agent performance'&&<div className="panel detail-panel"><h3>Participant performance</h3>{(session?.agents||[]).map((a,i)=><div className="performance-row" key={a.id}><div className={`chat-avatar ${a.color}`}>{a.name[0]}</div><div className="performance-info"><b>{a.name}</b><small>{a.role} · {a.personality}</small><div className="progress-track"><i style={{width:`${82-i*9}%`}}/></div></div><strong>{82-i*9}%</strong></div>)}<small className="demo-note">Performance scores are illustrative placeholders in this frontend demo.</small></div>}{tab==='Transcript'&&<div className="panel detail-panel"><h3>Conversation transcript</h3>{(session?.messages||[]).map(m=><div className="transcript-row" key={m.id}><b>{m.agent?.name||'Participant'}</b><span>{m.text}</span><small>{m.time}</small></div>)}</div>}<div className="report-actions"><button className="btn btn-outline" onClick={()=>onDashboard()}><ArrowLeft size={16}/> Back to dashboard</button><button className="btn btn-primary" onClick={onNew}><RotateCcw size={16}/> New negotiation</button></div></div>;
+  const [tab, setTab] = useState('Overview');
+  const agents = session?.agents || [];
+  const messages = session?.messages || [];
+  const unit = session?.unit || '';
+
+  const { chartData, activeChartAgents, finalOffer, totalConcessions, perAgentSummary } = useMemo(() => {
+    const byRound = new Map();
+    const agentOfferHistory = {};
+    let lastNumeric = null;
+
+    messages.forEach((m) => {
+      if (m.offerAmount !== null && m.offerAmount !== undefined && m.sender_id !== 'MEDIATOR') {
+        lastNumeric = m.offerAmount;
+        const rKey = `R${m.round || 1}`;
+        if (!byRound.has(rKey)) byRound.set(rKey, { round: rKey });
+        byRound.get(rKey)[m.sender_id] = m.offerAmount;
+        if (!agentOfferHistory[m.sender_id]) agentOfferHistory[m.sender_id] = [];
+        agentOfferHistory[m.sender_id].push(m.offerAmount);
+      }
+    });
+
+    const chartRows = Array.from(byRound.values());
+    const chartAgents = agents.filter((a) => agentOfferHistory[a.id]?.length);
+    const concessionMetrics = session?.concessionMetrics || {};
+    const totalCons = Object.values(concessionMetrics).reduce((acc, arr) => acc + (arr?.length || 0), 0);
+
+    const summaries = agents.map((a) => {
+      const offers = agentOfferHistory[a.id] || [];
+      const first = offers[0];
+      const last = offers[offers.length - 1];
+      const delta = first !== undefined && last !== undefined ? last - first : 0;
+      const concessions = concessionMetrics[a.id] || [];
+      return {
+        agent: a,
+        first,
+        last,
+        delta,
+        concessionCount: concessions.length,
+        turns: messages.filter((m) => m.sender_id === a.id).length,
+      };
+    });
+
+    return {
+      chartData: chartRows,
+      activeChartAgents: chartAgents,
+      finalOffer: lastNumeric,
+      totalConcessions: totalCons,
+      perAgentSummary: summaries,
+    };
+  }, [messages, agents, session?.concessionMetrics]);
+
+  return (
+    <div className="page-content report-page">
+      <div className="report-heading">
+        <div>
+          <span className="eyebrow">SESSION SUMMARY · {session?.id || 'SESSION'}</span>
+          <h2>Negotiation outcome</h2>
+          <p>{session?.title || 'Negotiation'} · {session?.mode || 'Simulation'} mode</p>
+        </div>
+        <Status status={session?.status || 'Agreement reached'} />
+      </div>
+
+      <div className="report-tabs">
+        {['Overview', 'Concession analysis', 'Agent performance', 'Transcript'].map((t) => (
+          <button className={tab === t ? 'active' : ''} onClick={() => setTab(t)} key={t}>{t}</button>
+        ))}
+      </div>
+
+      {tab === 'Overview' && (
+        <>
+          <div className="agreement-banner">
+            <div className="agreement-icon"><Trophy /></div>
+            <div>
+              <span>{session?.status === 'Agreement reached' ? 'AGREEMENT REACHED' : 'NEGOTIATION CLOSED'}</span>
+              <h3>{session?.status || 'Negotiation completed'}</h3>
+              <p>{session?.outcomeReason || 'Session recorded in SQLite (negotia.db).'}</p>
+            </div>
+            <div className="agreement-value">
+              <small>{finalOffer !== null ? 'FINAL / LATEST OFFER' : 'MESSAGES'}</small>
+              <strong>{finalOffer !== null ? formatUnitValue(finalOffer, unit) : messages.length}</strong>
+            </div>
+          </div>
+
+          <div className="report-stat-grid">
+            <Stat icon={<Clock3 />} label="Rounds completed" value={session?.rounds || 1} tone="purple" />
+            <Stat icon={<Users />} label="Participants" value={agents.length || 3} tone="blue" />
+            <Stat icon={<Handshake />} label="Concessions tracked" value={totalConcessions} tone="green" />
+            <Stat icon={<Target />} label="Mediator interventions" value={session?.mediatorInterventions || 0} tone="amber" />
+          </div>
+
+          <div className="report-grid">
+            <div className="panel chart-panel">
+              <div className="panel-heading">
+                <div><h3>Offer movement</h3><p>Actual offer values proposed across rounds</p></div>
+                <span className="chart-legend">
+                  {activeChartAgents.map((a) => (
+                    <span key={a.id} style={{ marginLeft: 10 }}>
+                      <i style={{ background: HEX_BY_COLOR[a.color] || '#4389e8', display: 'inline-block', width: 8, height: 8, borderRadius: 99, marginRight: 5 }} />
+                      {a.name}
+                    </span>
+                  ))}
+                </span>
+              </div>
+              <div className="chart-wrap">
+                {chartData.length ? (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={chartData} margin={{ top: 10, right: 15, left: 0, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf0f7" />
+                      <XAxis dataKey="round" axisLine={false} tickLine={false} tick={{ fill: '#8b91a7', fontSize: 12 }} />
+                      <YAxis
+                        axisLine={false}
+                        tickLine={false}
+                        tick={{ fill: '#8b91a7', fontSize: 11 }}
+                        tickFormatter={(v) => (Math.abs(v) >= 1000 ? `${v / 1000}k` : `${v}`)}
+                      />
+                      <Tooltip formatter={(v) => formatUnitValue(v, unit)} />
+                      {activeChartAgents.map((a) => (
+                        <Line
+                          key={a.id}
+                          type="monotone"
+                          dataKey={a.id}
+                          name={a.name}
+                          stroke={HEX_BY_COLOR[a.color] || '#4389e8'}
+                          strokeWidth={3}
+                          dot={{ r: 4 }}
+                          connectNulls
+                        />
+                      ))}
+                    </LineChart>
+                  </ResponsiveContainer>
+                ) : (
+                  <EmptyState icon={<BarChart3 />} title="No numeric offers plotted" text="Offers with numeric amounts appear here across rounds." />
+                )}
+              </div>
+            </div>
+            <div className="panel takeaway-panel">
+              <h3>Session highlights</h3>
+              <ul>
+                <li><CheckCircle2 /> Outcome: {session?.outcomeReason || session?.status}</li>
+                <li><CheckCircle2 /> {messages.length} total messages exchanged across {session?.rounds || 1} round(s).</li>
+                <li><CheckCircle2 /> {totalConcessions} numeric concession step(s) recorded by the Orchestrator.</li>
+                <li><Lightbulb /> Full transcript and metrics are persisted in SQLite (`negotia.db`).</li>
+              </ul>
+            </div>
+          </div>
+        </>
+      )}
+
+      {tab === 'Concession analysis' && (
+        <div className="panel detail-panel">
+          <h3>Concession analysis</h3>
+          <p className="panel-subtitle">Observed movement from each participant's first to latest numeric offer.</p>
+          {perAgentSummary.map(({ agent, first, last, delta }) => (
+            <div className="concession-row" key={agent.id}>
+              <div>
+                <b>{agent.name}</b>
+                <small>
+                  {first !== undefined
+                    ? `Initial ${formatUnitValue(first, unit)} → Final ${formatUnitValue(last, unit)}`
+                    : 'Accepted / responded without submitting a new numeric offer'}
+                </small>
+              </div>
+              <strong className={delta >= 0 ? 'text-blue' : 'text-purple'}>
+                {first !== undefined ? `${delta >= 0 ? '+' : '−'}${formatUnitValue(Math.abs(delta), unit)}` : '—'}
+              </strong>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {tab === 'Agent performance' && (
+        <div className="panel detail-panel">
+          <h3>Participant breakdown</h3>
+          {perAgentSummary.map(({ agent, turns, concessionCount }) => (
+            <div className="performance-row" key={agent.id}>
+              <div className={`chat-avatar ${agent.color || 'blue'}`}>{agent.name[0]}</div>
+              <div className="performance-info">
+                <b>{agent.name}</b>
+                <small>{agent.role} · {agent.personality} · {turns} turn(s) · {concessionCount} concession(s)</small>
+                <div className="progress-track"><i style={{ width: `${Math.min(100, Math.max(25, turns * 28))}%` }} /></div>
+              </div>
+              <strong>{turns} turns</strong>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {tab === 'Transcript' && (
+        <div className="panel detail-panel">
+          <h3>Conversation transcript</h3>
+          {messages.map((m) => (
+            <div className="transcript-row" key={m.id}>
+              <b>{m.agent?.name || m.sender_id}</b>
+              <span>
+                [{String(m.decision || 'move').toUpperCase()}
+                {m.offerAmount != null ? ` · ${formatUnitValue(m.offerAmount, unit)}` : ''}] {m.text}
+              </span>
+              <small>R{m.round} · {m.time}</small>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="report-actions">
+        <button className="btn btn-outline" onClick={onDashboard}><ArrowLeft size={16} /> Back to dashboard</button>
+        <button className="btn btn-primary" onClick={onNew}><RotateCcw size={16} /> New negotiation</button>
+      </div>
+    </div>
+  );
 }
 
-function SimpleListPage({ page, sessions, onNew, onOpen }) {
-  const filtered=page==='history'||page==='reports'?sessions:[];
-  const title=page==='history'?'Your past negotiations':page==='reports'?'Your outcome reports':page==='saved'?'Saved scenarios':'Workspace settings';
-  if(page==='settings')return <div className="page-content"><div className="page-intro"><div><span className="eyebrow">PREFERENCES</span><h2>Settings</h2><p>This frontend demo stores session data in this browser only.</p></div></div><div className="panel settings-panel"><div><b>Demo workspace</b><p>Negotia AI · Frontend prototype</p></div><div><b>Storage</b><p>Local browser storage (LocalStorage)</p></div><button className="btn btn-danger-outline" onClick={()=>{if(confirm('Clear all locally saved demo sessions?')){localStorage.removeItem('negotia_sessions');location.reload()}}}>Clear demo data</button></div></div>;
-  return <div className="page-content"><div className="page-intro"><div><span className="eyebrow">WORKSPACE LIBRARY</span><h2>{title}</h2><p>{page==='saved'?'Custom scenarios you create will be available here.': 'Open a previous session to review its outcome.'}</p></div>{page==='saved'&&<button className="btn btn-primary" onClick={onNew}><Plus size={16}/> Create scenario</button>}</div>{page==='saved'?<EmptyState icon={<BookmarkIcon/>} title="No saved scenarios yet" text="Create a custom scenario to start building your personal library." action="Create custom scenario" onClick={onNew}/>:filtered.length?<div className="panel recent-panel"><div className="table-wrap"><table><thead><tr><th>SCENARIO</th><th>MODE</th><th>DATE</th><th>RESULT</th><th></th></tr></thead><tbody>{filtered.map(s=><tr key={s.id}><td><strong>{s.title}</strong><small>{s.agents?.length||3} participants</small></td><td>{s.mode}</td><td>{new Date(s.date).toLocaleDateString()}</td><td><Status status={s.status}/></td><td><button className="row-action" onClick={()=>onOpen('outcome',s)}><ChevronRight size={17}/></button></td></tr>)}</tbody></table></div></div>:<EmptyState icon={page==='reports'?<BarChart3/>:<History/>} title={page==='reports'?'No reports yet':'No past negotiations'} text="Complete a demo negotiation and your session will appear here." action="Start a negotiation" onClick={onNew}/>}</div>;
+function SimpleListPage({ page, sessions, backendOnline, onNew, onOpen, onRefresh }) {
+  const filtered = page === 'history' || page === 'reports' ? sessions : [];
+  const title =
+    page === 'history' ? 'Your past negotiations'
+      : page === 'reports' ? 'Your outcome reports'
+        : page === 'saved' ? 'Saved scenarios'
+          : 'Workspace settings';
+
+  if (page === 'settings') {
+    return (
+      <div className="page-content">
+        <div className="page-intro">
+          <div><span className="eyebrow">PREFERENCES</span><h2>Settings</h2><p>Backend connection and persistence details.</p></div>
+        </div>
+        <div className="panel settings-panel">
+          <div><b>Backend API</b><p>http://127.0.0.1:8000 · {backendOnline ? 'Connected' : 'Offline'}</p></div>
+          <div><b>Database</b><p>SQLite (`negotia.db`) with LocalStorage fallback</p></div>
+          <div style={{ display: 'flex', gap: 10 }}>
+            <button className="btn btn-outline" onClick={onRefresh}><RefreshCw size={15} /> Re-sync SQLite</button>
+            <button
+              className="btn btn-danger-outline"
+              onClick={() => {
+                if (confirm('Clear cached local browser sessions? (SQLite records remain safe)')) {
+                  localStorage.removeItem('negotia_sessions');
+                  location.reload();
+                }
+              }}
+            >
+              Clear local cache
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="page-content">
+      <div className="page-intro">
+        <div>
+          <span className="eyebrow">WORKSPACE LIBRARY</span>
+          <h2>{title}</h2>
+          <p>{page === 'saved' ? 'Custom scenarios you create will be available here.' : 'Open any session to inspect its full transcript and charts.'}</p>
+        </div>
+        {page === 'saved' && <button className="btn btn-primary" onClick={() => onNew()}><Plus size={16} /> Create scenario</button>}
+      </div>
+      {page === 'saved' ? (
+        <EmptyState
+          icon={<BookmarkIcon />}
+          title="No saved scenarios yet"
+          text="Create a custom scenario to start building your personal library."
+          action="Create custom scenario"
+          onClick={() => onNew()}
+        />
+      ) : filtered.length ? (
+        <div className="panel recent-panel">
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>SCENARIO</th><th>MODE</th><th>DATE</th><th>RESULT</th><th></th></tr></thead>
+              <tbody>
+                {filtered.map((s) => (
+                  <tr key={s.id}>
+                    <td><strong>{s.title}</strong><small>{s.messageCount ?? s.messages?.length ?? 0} messages</small></td>
+                    <td>{s.mode}</td>
+                    <td>{new Date(s.date).toLocaleDateString()}</td>
+                    <td><Status status={s.status} /></td>
+                    <td><button className="row-action" onClick={() => onOpen('outcome', s)}><ChevronRight size={17} /></button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+        <EmptyState
+          icon={page === 'reports' ? <BarChart3 /> : <History />}
+          title={page === 'reports' ? 'No reports yet' : 'No past negotiations'}
+          text="Complete a live negotiation and your session will appear here."
+          action="Start a negotiation"
+          onClick={() => onNew()}
+        />
+      )}
+    </div>
+  );
 }
 
 export default function App() {
-  const [page,setPage]=useState('welcome'); const [mobileOpen,setMobileOpen]=useState(false);
-  const [sessions,setSessions]=useState(()=>readStore('negotia_sessions',[])); const [selected,setSelected]=useState(null); const [agents,setAgents]=useState([]); const [setup,setSetup]=useState({participants:3,mode:'Simulation (AI vs AI)',rounds:10,difficulty:'Medium',context:''}); const [lastSession,setLastSession]=useState(null); const [customOpen,setCustomOpen]=useState(false); const [preferredMode,setPreferredMode]=useState('Simulation (AI vs AI)');
-  useEffect(()=>{localStorage.setItem('negotia_sessions',JSON.stringify(sessions));},[sessions]);
-  const activeTitle=titles[page]||titles.dashboard;
-  const navigate=(p,session)=>{if(p==='outcome'&&session)setLastSession(session);setPage(p);window.scrollTo({top:0,behavior:'smooth'});};
-  const beginScenario=(scenario)=>{setSelected(scenario);setAgents(scenario.agents.map(a=>({...a})));setSetup({participants:scenario.defaultParticipants,mode:preferredMode,rounds:10,difficulty:'Medium',context:''});setPage('setup');};
-  const createCustom=(description,count)=>{const names=['Initiator','Counterparty','Mediator','Advisor','Stakeholder','Observer'];const colors=['blue','rose','violet','amber','green','blue'];const custom={id:'custom-'+Date.now(),title:'Custom negotiation',short:description.slice(0,100),description,category:'Custom',icon:'handshake',duration:'Flexible',defaultParticipants:count,variables:['Primary objective','Resources or budget','Timeline','Additional terms'],agents:Array.from({length:count},(_,i)=>({id:`custom-agent-${i}`,name:names[i]||`Participant ${i+1}`,role:i===0?'Initiating party':i===1?'Counterparty':i===2?'Mediator / facilitator':'Stakeholder',goal:i===0?description:'Review the proposal and negotiate terms that meet your interests.',constraints:'To be defined by the user',personality:i===0?'Collaborative':'Risk-averse',color:colors[i],initialOffer:0}))};setCustomOpen(false);beginScenario(custom);};
-  const startArena=()=>{setPage('arena')};
-  const saveSession=s=>{setSessions(prev=>[s,...prev.filter(x=>x.id!==s.id)]);setLastSession(s)};
-  const pageComponent=()=>{
-    if(page==='dashboard')return <Dashboard sessions={sessions} onNew={(mode)=>{if(mode)setPreferredMode(mode);setPage('scenarios')}} onOpen={navigate}/>;
-    if(page==='scenarios')return <ScenarioSelection selected={selected} onSelect={setSelected} onCustom={()=>setCustomOpen(true)} onNext={()=>{if(selected){setAgents(selected.agents.map(a=>({...a})));setSetup({participants:selected.defaultParticipants,mode:preferredMode,rounds:10,difficulty:'Medium',context:''});setPage('setup')}}}/>;
-    if(page==='setup')return <ScenarioSetup scenario={selected||scenarioTemplates[0]} setup={setup} setSetup={setSetup} onBack={()=>setPage('scenarios')} onNext={()=>{const base=(selected||scenarioTemplates[0]).agents.map(a=>({...a}));const count=setup.participants;const expanded=Array.from({length:count},(_,i)=>base[i]||{id:`extra-${i}`,name:`Participant ${i+1}`,role:'Additional stakeholder',goal:'Represent your interests and negotiate acceptable terms.',constraints:'To be defined',personality:'Collaborative',color:['blue','rose','violet','amber','green','blue'][i%6],initialOffer:0});setAgents(expanded);setPage('config')}}/>;
-    if(page==='config')return <AgentConfiguration agents={agents} setAgents={setAgents} setup={setup} scenario={selected||scenarioTemplates[0]} onBack={()=>setPage('setup')} onStart={startArena}/>;
-    if(page==='arena')return <NegotiationArena key={`${selected?.id}-${setup.mode}`} scenario={selected||scenarioTemplates[0]} agents={agents.length?agents:(selected||scenarioTemplates[0]).agents} setup={setup} onFinish={s=>navigate('outcome',s)} onSaveSession={saveSession}/>;
-    if(page==='outcome')return <OutcomeReport session={lastSession} onNew={()=>setPage('scenarios')} onDashboard={()=>setPage('dashboard')}/>;
-    if(['history','reports','saved','settings'].includes(page))return <SimpleListPage page={page} sessions={sessions} onNew={()=>setPage('scenarios')} onOpen={navigate}/>;
-    return <Dashboard sessions={sessions} onNew={()=>setPage('scenarios')} onOpen={navigate}/>;
+  const [page, setPage] = useState('welcome');
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [sessions, setSessions] = useState(() => readStore('negotia_sessions', []));
+  const [backendOnline, setBackendOnline] = useState(false);
+  const [selected, setSelected] = useState(null);
+  const [agents, setAgents] = useState([]);
+  const [humanAgentId, setHumanAgentId] = useState('buyer');
+  const [setup, setSetup] = useState({ participants: 3, mode: 'Simulation (AI vs AI)', rounds: 6, difficulty: 'Medium', context: '' });
+  const [lastSession, setLastSession] = useState(null);
+  const [customOpen, setCustomOpen] = useState(false);
+  const [preferredMode, setPreferredMode] = useState('Simulation (AI vs AI)');
+  const [arenaRunId, setArenaRunId] = useState(0);
+
+  const syncFromBackend = async () => {
+    try {
+      const res = await fetchSessions();
+      const rows = (res.sessions || []).map((r) => ({
+        id: r.session_id,
+        title: r.scenario_name,
+        mode: r.mode || 'Simulation',
+        status: mapStatusLabel(r.status),
+        rounds: r.rounds_completed,
+        maxRounds: r.max_rounds,
+        date: r.created_at,
+        outcomeReason: r.outcome_reason,
+        mediatorInterventions: r.mediator_interventions,
+        messageCount: r.message_count,
+        fromBackend: true,
+      }));
+      setBackendOnline(true);
+      setSessions(rows);
+    } catch {
+      setBackendOnline(false);
+    }
   };
-  if(page==='welcome')return <><Welcome onStart={()=>setPage('dashboard')} onLearn={()=>document.getElementById('features')?.scrollIntoView({behavior:'smooth'})}/>{customOpen&&<CustomScenarioModal onClose={()=>setCustomOpen(false)} onCreate={createCustom}/>}</>;
-  return <div className="app-shell"><Sidebar page={page} onNavigate={navigate} open={mobileOpen} onClose={()=>setMobileOpen(false)}/><main className="main-area"><Topbar title={activeTitle[0]} subtitle={activeTitle[1]} onMenu={()=>setMobileOpen(true)}/>{pageComponent()}<footer className="app-footer"><span>© 2026 Negotia AI</span><span>Frontend demonstration · Sample negotiation data</span></footer></main>{customOpen&&<CustomScenarioModal onClose={()=>setCustomOpen(false)} onCreate={createCustom}/>}</div>;
+
+  useEffect(() => {
+    syncFromBackend();
+  }, []);
+
+  useEffect(() => {
+    localStorage.setItem('negotia_sessions', JSON.stringify(sessions));
+  }, [sessions]);
+
+  const activeTitle = titles[page] || titles.dashboard;
+
+  const navigate = async (p, session) => {
+    if (p === 'outcome' && session) {
+      if (session.fromBackend && !session.messages?.length) {
+        try {
+          const detail = await fetchSessionDetail(session.id);
+          setLastSession(mapBackendSessionToUi(detail, [], session.mode));
+        } catch {
+          setLastSession(session);
+        }
+      } else {
+        setLastSession(session);
+      }
+    }
+    if (['dashboard', 'history', 'reports'].includes(p)) {
+      syncFromBackend();
+    }
+    setPage(p);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const beginScenario = (scenario) => {
+    setSelected(scenario);
+    setAgents(scenario.agents.map((a) => ({ ...a })));
+    setSetup({ participants: scenario.defaultParticipants, mode: preferredMode, rounds: 6, difficulty: 'Medium', context: '' });
+    setPage('setup');
+  };
+
+  const createCustom = (description, count) => {
+    const names = ['Initiator', 'Counterparty', 'Mediator', 'Advisor', 'Stakeholder', 'Observer'];
+    const colors = ['blue', 'rose', 'violet', 'amber', 'green', 'blue'];
+    const custom = {
+      id: `custom-${Date.now()}`,
+      title: 'Custom negotiation',
+      short: description.slice(0, 100),
+      description,
+      category: 'Custom',
+      icon: 'handshake',
+      duration: 'Flexible',
+      defaultParticipants: count,
+      variables: ['Primary objective', 'Resources or budget', 'Timeline', 'Additional terms'],
+      agents: Array.from({ length: count }, (_, i) => ({
+        id: `custom-agent-${i}`,
+        name: names[i] || `Participant ${i + 1}`,
+        role: i === 0 ? 'Initiating party' : i === 1 ? 'Counterparty' : i === 2 ? 'Mediator / facilitator' : 'Stakeholder',
+        goal: i === 0 ? description : 'Review the proposal and negotiate terms that meet your interests.',
+        constraints: 'Value scale: 75–110 points',
+        personality: i === 0 ? 'Collaborative' : 'Risk-averse',
+        color: colors[i],
+        initialOffer: 0,
+      })),
+    };
+    setCustomOpen(false);
+    beginScenario(custom);
+  };
+
+  const startArena = (chosenHumanId) => {
+    setHumanAgentId(chosenHumanId || agents[0]?.id || 'buyer');
+    setArenaRunId((n) => n + 1);
+    setPage('arena');
+  };
+
+  const saveSession = (s) => {
+    setSessions((prev) => [s, ...prev.filter((x) => x.id !== s.id)]);
+    setLastSession(s);
+    syncFromBackend();
+  };
+
+  const pageComponent = () => {
+    if (page === 'dashboard') {
+      return (
+        <Dashboard
+          sessions={sessions}
+          backendOnline={backendOnline}
+          onNew={(mode) => {
+            if (typeof mode === 'string') setPreferredMode(mode);
+            setPage('scenarios');
+          }}
+          onOpen={navigate}
+        />
+      );
+    }
+    if (page === 'scenarios') {
+      return (
+        <ScenarioSelection
+          selected={selected}
+          onSelect={setSelected}
+          onCustom={() => setCustomOpen(true)}
+          onNext={() => {
+            if (selected) {
+              setAgents(selected.agents.map((a) => ({ ...a })));
+              setSetup({ participants: selected.defaultParticipants, mode: preferredMode, rounds: 6, difficulty: 'Medium', context: '' });
+              setPage('setup');
+            }
+          }}
+        />
+      );
+    }
+    if (page === 'setup') {
+      return (
+        <ScenarioSetup
+          scenario={selected || scenarioTemplates[0]}
+          setup={setup}
+          setSetup={setSetup}
+          onBack={() => setPage('scenarios')}
+          onNext={() => {
+            const base = (selected || scenarioTemplates[0]).agents.map((a) => ({ ...a }));
+            const count = setup.participants;
+            const expanded = Array.from({ length: count }, (_, i) =>
+              base[i] || {
+                id: `extra-${i}`,
+                name: `Participant ${i + 1}`,
+                role: 'Additional stakeholder',
+                goal: 'Represent your interests and negotiate acceptable terms.',
+                constraints: 'Scenario bounds',
+                personality: 'Collaborative',
+                color: COLOR_POOL[i % COLOR_POOL.length],
+                initialOffer: 0,
+              }
+            );
+            setAgents(expanded);
+            setPage('config');
+          }}
+        />
+      );
+    }
+    if (page === 'config') {
+      return (
+        <AgentConfiguration
+          agents={agents}
+          setAgents={setAgents}
+          setup={setup}
+          scenario={selected || scenarioTemplates[0]}
+          onBack={() => setPage('setup')}
+          onStart={startArena}
+        />
+      );
+    }
+    if (page === 'arena') {
+      return (
+        <NegotiationArena
+          key={`arena-${arenaRunId}`}
+          scenario={selected || scenarioTemplates[0]}
+          agents={agents.length ? agents : (selected || scenarioTemplates[0]).agents}
+          setup={setup}
+          humanAgentId={humanAgentId}
+          onFinish={(s) => navigate('outcome', s)}
+          onSaveSession={saveSession}
+        />
+      );
+    }
+    if (page === 'outcome') {
+      return <OutcomeReport session={lastSession} onNew={() => setPage('scenarios')} onDashboard={() => navigate('dashboard')} />;
+    }
+    if (['history', 'reports', 'saved', 'settings'].includes(page)) {
+      return (
+        <SimpleListPage
+          page={page}
+          sessions={sessions}
+          backendOnline={backendOnline}
+          onNew={() => setPage('scenarios')}
+          onOpen={navigate}
+          onRefresh={syncFromBackend}
+        />
+      );
+    }
+    return <Dashboard sessions={sessions} backendOnline={backendOnline} onNew={() => setPage('scenarios')} onOpen={navigate} />;
+  };
+
+  if (page === 'welcome') {
+    return (
+      <>
+        <Welcome onStart={() => navigate('dashboard')} onLearn={() => document.getElementById('features')?.scrollIntoView({ behavior: 'smooth' })} />
+        {customOpen && <CustomScenarioModal onClose={() => setCustomOpen(false)} onCreate={createCustom} />}
+      </>
+    );
+  }
+
+  return (
+    <div className="app-shell">
+      <Sidebar page={page} onNavigate={navigate} open={mobileOpen} onClose={() => setMobileOpen(false)} />
+      <main className="main-area">
+        <Topbar title={activeTitle[0]} subtitle={activeTitle[1]} onMenu={() => setMobileOpen(true)} />
+        {pageComponent()}
+        <footer className="app-footer">
+          <span>© 2026 Negotia AI</span>
+          <span>{backendOnline ? 'Connected to FastAPI · Gemini Flash · SQLite' : 'Start FastAPI backend on port 8000 for live AI'}</span>
+        </footer>
+      </main>
+      {customOpen && <CustomScenarioModal onClose={() => setCustomOpen(false)} onCreate={createCustom} />}
+    </div>
+  );
 }
