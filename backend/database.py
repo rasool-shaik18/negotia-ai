@@ -31,6 +31,7 @@ def init_db(db_path: Path = DB_PATH) -> None:
             CREATE TABLE IF NOT EXISTS sessions (
                 session_id TEXT PRIMARY KEY,
                 scenario_name TEXT NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'Simulation',
                 status TEXT NOT NULL,
                 rounds_completed INTEGER NOT NULL,
                 max_rounds INTEGER NOT NULL,
@@ -55,9 +56,17 @@ def init_db(db_path: Path = DB_PATH) -> None:
             );
             """
         )
+        # Safely migrate older negotia.db files that lack the mode column
+        cols = [row["name"] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()]
+        if "mode" not in cols:
+            conn.execute("ALTER TABLE sessions ADD COLUMN mode TEXT NOT NULL DEFAULT 'Simulation';")
 
 
-def save_session(session: NegotiationSession, db_path: Path = DB_PATH) -> None:
+def save_session(
+    session: NegotiationSession,
+    mode: str = "Simulation",
+    db_path: Path = DB_PATH,
+) -> None:
     """Persist a NegotiationSession and its full message transcript."""
     init_db(db_path)
     created_at = datetime.now(timezone.utc).isoformat()
@@ -67,14 +76,15 @@ def save_session(session: NegotiationSession, db_path: Path = DB_PATH) -> None:
         conn.execute(
             """
             INSERT OR REPLACE INTO sessions (
-                session_id, scenario_name, status, rounds_completed,
+                session_id, scenario_name, mode, status, rounds_completed,
                 max_rounds, outcome_reason, mediator_interventions,
                 agents_json, concession_metrics_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 session.session_id,
                 session.scenario_name,
+                mode,
                 session.status.value,
                 rounds_completed,
                 session.max_rounds,
@@ -86,7 +96,6 @@ def save_session(session: NegotiationSession, db_path: Path = DB_PATH) -> None:
             ),
         )
 
-        # Replace messages cleanly if the same session_id is re-saved
         conn.execute("DELETE FROM messages WHERE session_id = ?", (session.session_id,))
 
         for msg in session.history:
@@ -113,17 +122,18 @@ def save_session(session: NegotiationSession, db_path: Path = DB_PATH) -> None:
 
 
 def list_sessions(db_path: Path = DB_PATH) -> list[dict[str, Any]]:
-    """Return summary metadata for all saved sessions (newest first)."""
+    """Return summary metadata for all saved sessions with at least 1 message (newest first)."""
     init_db(db_path)
     with _connect(db_path) as conn:
         rows = conn.execute(
             """
-            SELECT s.session_id, s.scenario_name, s.status, s.rounds_completed,
+            SELECT s.session_id, s.scenario_name, s.mode, s.status, s.rounds_completed,
                    s.max_rounds, s.outcome_reason, s.mediator_interventions,
                    s.created_at, COUNT(m.id) AS message_count
             FROM sessions s
             LEFT JOIN messages m ON s.session_id = m.session_id
             GROUP BY s.session_id
+            HAVING COUNT(m.id) > 0
             ORDER BY s.created_at DESC
             """
         ).fetchall()
