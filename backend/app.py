@@ -121,6 +121,83 @@ def _extract_number(text: str) -> Optional[float]:
         return None
 
 
+def _deterministic_fallback_step(orchestrator: Orchestrator) -> None:
+    """Fallback move when upstream Gemini models are temporarily unavailable (503/504/429)."""
+    session = orchestrator.session
+    agent = orchestrator.get_next_agent()
+    if agent is None:
+        return
+
+    direction = agent.constraints.get("direction", "lower_is_better")
+    target = float(agent.constraints.get("target_value", 80.0))
+    limit = float(agent.constraints.get("limit_value", 100.0))
+    unit = agent.constraints.get("unit", "")
+
+    other_offer = None
+    my_last_offer = None
+    for msg in reversed(session.history):
+        if msg.offer and msg.offer.amount is not None:
+            if msg.sender_id == agent.agent_id and my_last_offer is None:
+                my_last_offer = float(msg.offer.amount)
+            elif msg.sender_id not in (agent.agent_id, "MEDIATOR") and other_offer is None:
+                other_offer = float(msg.offer.amount)
+
+    factor = {"Aggressive": 0.25, "Risk-averse": 0.35}.get(agent.personality, 0.5)
+    fmt = lambda v: f"{int(round(v)):,}" if abs(v) >= 1000 else f"{round(v, 1)}"
+    unit_suffix = f" {unit}" if unit else ""
+
+    if other_offer is None:
+        amount = round(target) if abs(target) >= 1000 else round(target, 1)
+        action = MoveAction.OFFER
+        text = f"To open discussions from my side, I propose {fmt(amount)}{unit_suffix} as a fair starting point."
+        offer = Offer(amount=float(amount), terms={}, description=text)
+    else:
+        acceptable = (
+            (direction == "lower_is_better" and other_offer <= limit)
+            or (direction == "higher_is_better" and other_offer >= limit)
+        )
+        near_target = (
+            (direction == "lower_is_better" and other_offer <= target + (limit - target) * 0.65)
+            or (direction == "higher_is_better" and other_offer >= target - (target - limit) * 0.65)
+        )
+        if acceptable and (near_target or session.current_round >= session.max_rounds - 1):
+            action = MoveAction.ACCEPT
+            text = f"That works within my constraints. I accept the proposal of {fmt(other_offer)}{unit_suffix}."
+            offer = None
+        else:
+            anchor = my_last_offer if my_last_offer is not None else target
+            if direction == "lower_is_better":
+                proposed = anchor + (other_offer - anchor) * factor
+                proposed = min(limit, max(target, proposed))
+            else:
+                proposed = anchor - (anchor - other_offer) * factor
+                proposed = max(limit, min(target, proposed))
+            amount = round(proposed) if abs(proposed) >= 1000 else round(proposed, 1)
+            action = MoveAction.COUNTEROFFER
+            text = (
+                f"I appreciate the offer, though I need terms closer to my goals. "
+                f"I can move to {fmt(amount)}{unit_suffix} if we can align on delivery and terms."
+            )
+            offer = Offer(amount=float(amount), terms={}, description=text)
+
+    move = NegotiationMove(
+        sender_id=agent.agent_id,
+        action=action,
+        message=text,
+        offer=offer,
+        rationale="Deterministic constraint-based fallback during upstream LLM outage",
+    )
+    orchestrator._update_state(agent, move)
+
+    if action == MoveAction.ACCEPT:
+        session.status = NegotiationStatus.AGREEMENT
+        session.outcome_reason = f"{agent.name} accepted the latest proposal."
+    else:
+        orchestrator.move_to_next_agent()
+        if session.status == NegotiationStatus.ONGOING:
+            orchestrator._check_deadlock()
+
+
 @app.get("/")
 def home():
     return {
@@ -272,7 +349,12 @@ def step_session(session_id: str):
     try:
         orchestrator.step()
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Agent turn failed: {exc}") from exc
+        err_text = str(exc)
+        if any(code in err_text for code in ("503", "504", "429", "UNAVAILABLE", "DEADLINE_EXCEEDED", "overloaded")):
+            print(f"[FALLBACK] Upstream Gemini unavailable ({exc}). Running deterministic strategy turn.")
+            _deterministic_fallback_step(orchestrator)
+        else:
+            raise HTTPException(status_code=502, detail=f"Agent turn failed: {exc}") from exc
 
     save_session(orchestrator.session, mode=mode)
     if orchestrator.session.status != NegotiationStatus.ONGOING:
