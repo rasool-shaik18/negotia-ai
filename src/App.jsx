@@ -70,6 +70,7 @@ const mapBackendHistoryToUi = (history = [], agents = []) => {
       text: m.content,
       round: m.round_number,
       decision: m.decision,
+      rationale: m.rationale || '',
       offerAmount: m.offer_amount,
       offerTerms: m.offer_terms,
       time: m.timestamp
@@ -300,6 +301,31 @@ function BookmarkIcon() { return <span className="bookmark-glyph">▤</span>; }
 function Stat({ icon, label, value, tone }) {
   return <div className="stat-card"><div className={`stat-icon ${tone}`}>{icon}</div><div><span>{label}</span><strong>{value}</strong></div></div>;
 }
+function getLiveStance(decision, message = '') {
+  const action = String(decision || '').toLowerCase();
+  const text = String(message || '').toLowerCase();
+
+  if (action === 'accept') return 'Cooperative';
+  if (action === 'walk_away') return 'Aggressive';
+  if (action === 'reject') return 'Firm';
+
+  if (
+    text.includes('flexible') ||
+    text.includes('compromise') ||
+    text.includes('willing to meet')
+  ) return 'Cooperative';
+
+  if (
+    text.includes('final offer') ||
+    text.includes('non-negotiable') ||
+    text.includes('firm position')
+  ) return 'Aggressive';
+
+  if (action === 'counteroffer' || action === 'counter') return 'Negotiating';
+
+  return 'Neutral';
+}
+
 function Status({ status }) {
   return <span className={`status-pill ${status === 'Agreement reached' ? 'success' : 'neutral'}`}><i />{status}</span>;
 }
@@ -758,7 +784,7 @@ function NegotiationArena({ scenario, agents, setup, humanAgentId, onFinish, onS
                     </div>
                     <div className="participant-label">
                       <b>{a.name}{isPractice && a.id === humanAgentId ? ' (You)' : ''}</b>
-                      <small>{a.personality}</small>
+                      <small>Live stance: {getLiveStance(latest?.decision, latest?.text)}</small>
                     </div>
                     {latest && (
                       <div className="speech-bubble">
@@ -832,6 +858,12 @@ function NegotiationArena({ scenario, agents, setup, humanAgentId, onFinish, onS
                     </time>
                   </div>
                   <p>{m.text}</p>
+{m.rationale && (
+  <details className="decision-explanation">
+    <summary>View decision explanation</summary>
+    <p>{m.rationale}</p>
+  </details>
+)}
                 </div>
               </div>
             ))}
