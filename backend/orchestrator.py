@@ -167,7 +167,7 @@ class Orchestrator:
                     "action": action.value,
                     "message": result.get("message", ""),
                     "offer": offer,
-                    "rationale": "",
+                    "rationale": result.get("decision_explanation", ""),
                 }
 
                 return self.validator.validate(raw_move, agent)
@@ -200,6 +200,7 @@ class Orchestrator:
                 round_number=self.session.current_round,
                 offer=offer,
                 decision=move.action.value,
+                rationale=move.rationale,
             )
         )
 

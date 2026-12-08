@@ -48,6 +48,7 @@ class Message(BaseModel):
     round_number: int
     offer: Optional[Offer] = None
     decision: Optional[str] = None
+    rationale: str = ""
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 

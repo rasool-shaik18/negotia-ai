@@ -104,6 +104,7 @@ def _serialize_session(session: NegotiationSession, mode: str = "Simulation") ->
                 "offer_amount": m.offer.amount if m.offer else None,
                 "offer_terms": m.offer.terms if m.offer else None,
                 "content": m.content,
+                "rationale": m.rationale,
                 "timestamp": m.timestamp.isoformat(),
             }
             for m in session.history
@@ -373,11 +374,25 @@ def submit_human_move(session_id: str, req: HumanMoveRequest):
     if session.status != NegotiationStatus.ONGOING:
         return _serialize_session(session, mode)
 
+    if not mode.lower().startswith("practice"):
+        raise HTTPException(
+            status_code=409,
+            detail="Human moves are only allowed in Practice mode.",
+        )
+
     agent = orchestrator.get_next_agent()
     if agent is None:
         return _serialize_session(session, mode)
 
     text = req.message.strip()
+    if not text:
+        raise HTTPException(status_code=422, detail="Message cannot be empty.")
+    if req.sender_id != agent.agent_id:
+        raise HTTPException(
+            status_code=409,
+            detail=f"It is {agent.name}'s turn. Submit the move for the active participant.",
+        )
+
     lower = text.lower()
     amount = req.offer_amount if req.offer_amount is not None else _extract_number(text)
 
@@ -404,6 +419,21 @@ def submit_human_move(session_id: str, req: HumanMoveRequest):
         if amount is not None and action in (MoveAction.OFFER, MoveAction.COUNTEROFFER)
         else None
     )
+
+    # Human offers must respect the same hard limits used for AI-generated moves.
+    if offer is not None:
+        minimum = agent.constraints.get("min_offer")
+        maximum = agent.constraints.get("max_offer")
+        if minimum is not None and offer.amount < float(minimum):
+            raise HTTPException(
+                status_code=422,
+                detail=f"Your offer is below your minimum allowed value ({minimum}).",
+            )
+        if maximum is not None and offer.amount > float(maximum):
+            raise HTTPException(
+                status_code=422,
+                detail=f"Your offer exceeds your maximum allowed value ({maximum}).",
+            )
 
     move = NegotiationMove(
         sender_id=agent.agent_id,
