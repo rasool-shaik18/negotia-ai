@@ -10,6 +10,7 @@ from .prompt_engine import PromptEngine
 from .validator import MoveValidator
 from .mediator import Mediator
 from .database import save_session
+from .token_tracker import TokenTracker
 
 
 class Orchestrator:
@@ -30,6 +31,7 @@ class Orchestrator:
         self.validator = MoveValidator()
         self.mediator = Mediator()
         self._stagnant_rounds = 0
+        self.token_tracker = TokenTracker()
 
     def get_next_agent(self):
         if self.session.status != NegotiationStatus.ONGOING:
@@ -118,6 +120,17 @@ class Orchestrator:
                     max_rounds=self.session.max_rounds,
                     last_offer=last_offer,
                 )
+
+                # Track token usage from LLM result
+                token_usage = result.get("token_usage", {})
+                if token_usage:
+                    self.token_tracker.track_turn(
+                        turn_number=self.session.current_round,
+                        call_type="agent_move",
+                        input_tokens=token_usage.get("input_tokens", 0),
+                        output_tokens=token_usage.get("output_tokens", 0),
+                        is_estimated=token_usage.get("is_estimated", True),
+                    )
 
                 action_map = {
                     "offer": MoveAction.OFFER,
@@ -275,13 +288,37 @@ class Orchestrator:
         if self.session.status == NegotiationStatus.ONGOING:
             self._check_deadlock()
 
+        # Sync token usage to session
+        self.session.token_usage = self._build_token_usage_model()
+
         return move
+
+    def _build_token_usage_model(self):
+        """Build a TokenUsage pydantic model from the tracker data."""
+        from .schemas import TokenUsage
+
+        data = self.token_tracker.to_dict()
+        return TokenUsage(
+            total_tokens=data.get("total_tokens", 0),
+            input_tokens=data.get("input_tokens", 0),
+            output_tokens=data.get("output_tokens", 0),
+            actual_total_tokens=data.get("actual_total_tokens", 0),
+            actual_input_tokens=data.get("actual_input_tokens", 0),
+            actual_output_tokens=data.get("actual_output_tokens", 0),
+            estimated_total_tokens=data.get("estimated_total_tokens", 0),
+            estimated_input_tokens=data.get("estimated_input_tokens", 0),
+            estimated_output_tokens=data.get("estimated_output_tokens", 0),
+            turns=data.get("turns", []),
+        )
 
     def run(self):
         while self.session.status == NegotiationStatus.ONGOING:
             self.step()
 
         save_session(self.session)
+
+        # Sync token usage to session before returning
+        self.session.token_usage = self._build_token_usage_model()
 
         return {
             "session_id": self.session.session_id,
@@ -291,6 +328,7 @@ class Orchestrator:
             "outcome_reason": self.session.outcome_reason,
             "concession_metrics": self.session.concession_metrics,
             "mediator_interventions": self.session.mediator_interventions,
+            "token_usage": self.token_tracker.to_dict(),
         }
 
     def get_history(self):

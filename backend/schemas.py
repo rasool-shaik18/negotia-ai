@@ -51,6 +51,20 @@ class Message(BaseModel):
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
+class TokenUsage(BaseModel):
+    """Token usage tracking for a negotiation session."""
+    total_tokens: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    actual_total_tokens: int = 0
+    actual_input_tokens: int = 0
+    actual_output_tokens: int = 0
+    estimated_total_tokens: int = 0
+    estimated_input_tokens: int = 0
+    estimated_output_tokens: int = 0
+    turns: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class NegotiationSession(BaseModel):
     session_id: str
     scenario_name: str
@@ -64,3 +78,4 @@ class NegotiationSession(BaseModel):
     last_offer_by_agent: dict[str, float] = Field(default_factory=dict)
     outcome_reason: Optional[str] = None
     mediator_interventions: int = 0
+    token_usage: TokenUsage = Field(default_factory=TokenUsage)

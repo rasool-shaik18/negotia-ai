@@ -121,6 +121,11 @@ class GeminiNegotiationLLM:
                     result = parsed.model_dump()
                     result["model_used"] = model_name
                     result["latency_ms"] = round((time.perf_counter() - start_time) * 1000)
+
+                    # Extract token usage from Gemini response metadata
+                    token_usage = self._extract_token_usage(response, system_prompt, user_prompt, result.get("message", ""))
+                    result["token_usage"] = token_usage
+
                     return result
 
                 except APIError as e:
@@ -143,8 +148,48 @@ class GeminiNegotiationLLM:
 
         raise RuntimeError(f"Gemini LLM call failed across all models: {last_error}")
 
-    def generate_mediator_hint(self, scenario_name: str, unit: str, history: list[dict]) -> str:
-        """Generates a neutral deadlock-resolution suggestion when stall threshold is hit."""
+    @staticmethod
+    def _estimate_tokens(text: str) -> int:
+        """Estimate token count from text length (roughly 4 chars per token)."""
+        if not text:
+            return 0
+        return max(1, len(text) // 4)
+
+    def _extract_token_usage(self, response, system_prompt, user_prompt, output_text):
+        """Extract token usage from Gemini response, with fallback estimation.
+
+        Returns dict with: input_tokens, output_tokens, total_tokens, is_estimated
+        """
+        usage_metadata = getattr(response, "usage_metadata", None)
+
+        if usage_metadata is not None:
+            input_tokens = getattr(usage_metadata, "prompt_token_count", None)
+            output_tokens = getattr(usage_metadata, "candidates_token_count", None)
+
+            if input_tokens is not None and output_tokens is not None:
+                return {
+                    "input_tokens": int(input_tokens),
+                    "output_tokens": int(output_tokens),
+                    "total_tokens": int(input_tokens) + int(output_tokens),
+                    "is_estimated": False,
+                }
+
+        # Fallback: estimate from text length
+        input_text = (system_prompt or "") + (user_prompt or "")
+        input_tokens = self._estimate_tokens(input_text)
+        output_tokens = self._estimate_tokens(output_text or "")
+        return {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": input_tokens + output_tokens,
+            "is_estimated": True,
+        }
+
+    def generate_mediator_hint(self, scenario_name: str, unit: str, history: list[dict]) -> dict:
+        """Generates a neutral deadlock-resolution suggestion when stall threshold is hit.
+
+        Returns a dict with 'hint' (str) and 'token_usage' (dict).
+        """
         prompt = build_mediator_prompt(scenario_name, unit, history)
         for model_name in (self.primary_model, self.fallback_model):
             try:
@@ -154,7 +199,18 @@ class GeminiNegotiationLLM:
                     config=types.GenerateContentConfig(temperature=0.5),
                 )
                 if response.text:
-                    return response.text.strip()
+                    hint = response.text.strip()
+                    token_usage = self._extract_token_usage(response, "", prompt, hint)
+                    return {"hint": hint, "token_usage": token_usage}
             except Exception as e:
                 logger.warning(f"Mediator call failed on {model_name}: {e}")
-        return "Both parties are close—consider splitting the remaining gap or trading a secondary term like delivery timeline."
+        hint = "Both parties are close—consider splitting the remaining gap or trading a secondary term like delivery timeline."
+        input_tokens = self._estimate_tokens(prompt)
+        output_tokens = self._estimate_tokens(hint)
+        token_usage = {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": input_tokens + output_tokens,
+            "is_estimated": True,
+        }
+        return {"hint": hint, "token_usage": token_usage}
