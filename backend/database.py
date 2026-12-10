@@ -39,6 +39,7 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 mediator_interventions INTEGER NOT NULL DEFAULT 0,
                 agents_json TEXT NOT NULL,
                 concession_metrics_json TEXT NOT NULL,
+                token_usage_json TEXT NOT NULL DEFAULT '{}',
                 created_at TEXT NOT NULL
             );
 
@@ -60,6 +61,9 @@ def init_db(db_path: Path = DB_PATH) -> None:
         cols = [row["name"] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()]
         if "mode" not in cols:
             conn.execute("ALTER TABLE sessions ADD COLUMN mode TEXT NOT NULL DEFAULT 'Simulation';")
+        # Safely migrate older negotia.db files that lack the token_usage_json column
+        if "token_usage_json" not in cols:
+            conn.execute("ALTER TABLE sessions ADD COLUMN token_usage_json TEXT NOT NULL DEFAULT '{}';")
 
 
 def save_session(
@@ -78,8 +82,8 @@ def save_session(
             INSERT OR REPLACE INTO sessions (
                 session_id, scenario_name, mode, status, rounds_completed,
                 max_rounds, outcome_reason, mediator_interventions,
-                agents_json, concession_metrics_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                agents_json, concession_metrics_json, token_usage_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 session.session_id,
@@ -92,6 +96,7 @@ def save_session(
                 session.mediator_interventions,
                 json.dumps([agent.model_dump() for agent in session.agents]),
                 json.dumps(session.concession_metrics),
+                json.dumps(session.token_usage.model_dump()),
                 created_at,
             ),
         )
@@ -164,6 +169,7 @@ def get_session(session_id: str, db_path: Path = DB_PATH) -> Optional[dict[str, 
     data = dict(session_row)
     data["agents"] = json.loads(data.pop("agents_json"))
     data["concession_metrics"] = json.loads(data.pop("concession_metrics_json"))
+    data["token_usage"] = json.loads(data.pop("token_usage_json", "{}") or "{}")
     data["history"] = [
         {
             "round_number": m["round_number"],

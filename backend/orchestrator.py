@@ -276,11 +276,13 @@ class Orchestrator:
             self.session.outcome_reason = (
                 f"{agent.name} accepted the latest proposal."
             )
+            self.session.token_usage = self._build_token_usage_model()
             return move
 
         if move.action == MoveAction.WALK_AWAY:
             self.session.status = NegotiationStatus.BREAKDOWN
             self.session.outcome_reason = f"{agent.name} walked away."
+            self.session.token_usage = self._build_token_usage_model()
             return move
 
         self.move_to_next_agent()
@@ -338,8 +340,10 @@ class Orchestrator:
         if self.session.status == NegotiationStatus.ONGOING:
             self.session.status = NegotiationStatus.AGREEMENT
             self.session.outcome_reason = "Agreement marked manually."
+            self.session.token_usage = self._build_token_usage_model()
 
     def mark_breakdown(self):
         if self.session.status == NegotiationStatus.ONGOING:
             self.session.status = NegotiationStatus.BREAKDOWN
             self.session.outcome_reason = "Breakdown marked manually."
+            self.session.token_usage = self._build_token_usage_model()
