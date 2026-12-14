@@ -5,12 +5,19 @@ from .schemas import (
     NegotiationStatus,
     MoveAction,
     NegotiationMove,
+    Offer,
 )
 from .prompt_engine import PromptEngine
 from .validator import MoveValidator
 from .mediator import Mediator
 from .database import save_session
 from .token_tracker import TokenTracker
+
+from deadlock_module.deadlock_detector import (
+    BREAKDOWN as DETECTOR_BREAKDOWN,
+    RESOLUTION_SUGGESTED,
+    DeadlockDetector,
+)
 
 
 class Orchestrator:
@@ -22,6 +29,7 @@ class Orchestrator:
         llm_engine=None,
         max_retries: int = 2,
         deadlock_rounds: int = 2,
+        deadlock_min_progress: float = 1.0,
     ):
         self.session = session
         self.llm_engine = llm_engine
@@ -32,6 +40,12 @@ class Orchestrator:
         self.mediator = Mediator()
         self._stagnant_rounds = 0
         self.token_tracker = TokenTracker()
+        self.deadlock_detector = DeadlockDetector(
+            stall_threshold=deadlock_rounds,
+            min_progress=deadlock_min_progress,
+            max_rounds=session.max_rounds,
+        )
+        self._last_deadlock_round_checked = 0
 
     def get_next_agent(self):
         if self.session.status != NegotiationStatus.ONGOING:
@@ -216,48 +230,94 @@ class Orchestrator:
             )
         )
 
+    def _latest_side_offers(self):
+        buyer_ids = {
+            agent.agent_id
+            for agent in self.session.agents
+            if agent.constraints.get("direction") == "lower_is_better"
+        }
+        seller_ids = {
+            agent.agent_id
+            for agent in self.session.agents
+            if agent.constraints.get("direction") == "higher_is_better"
+        }
+
+        buyer_offer = None
+        seller_offer = None
+        for message in reversed(self.session.history):
+            if not message.offer or message.offer.amount is None:
+                continue
+            if buyer_offer is None and message.sender_id in buyer_ids:
+                buyer_offer = message.offer.amount
+            elif seller_offer is None and message.sender_id in seller_ids:
+                seller_offer = message.offer.amount
+            if buyer_offer is not None and seller_offer is not None:
+                break
+
+        return buyer_offer, seller_offer
+
     def _check_deadlock(self):
         if self.session.current_round > self.session.max_rounds:
             self.session.status = NegotiationStatus.BREAKDOWN
             self.session.outcome_reason = "Maximum negotiation rounds reached."
             return True
 
-        recent = self.session.history[
-            -max(2, len(self.session.agents)):
-        ]
+        # Feed the detector once per completed round (current_round starts
+        # at 1 and increments when a full cycle through agents completes).
+        completed_rounds = self.session.current_round - 1
+        if completed_rounds < 1 or completed_rounds == self._last_deadlock_round_checked:
+            return False
 
-        offers = [
-            m.offer.amount
-            for m in recent
-            if m.offer and m.offer.amount is not None
-        ]
+        buyer_offer, seller_offer = self._latest_side_offers()
+        if buyer_offer is None or seller_offer is None:
+            return False
+        if buyer_offer < 0 or seller_offer < 0:
+            return False
 
-        if len(offers) >= 2 and len(set(offers)) == 1:
-            self._stagnant_rounds += 1
-        else:
-            self._stagnant_rounds = 0
+        self._last_deadlock_round_checked = completed_rounds
+        result = self.deadlock_detector.check_deadlock(
+            round_number=completed_rounds,
+            buyer_offer=buyer_offer,
+            seller_offer=seller_offer,
+        )
+        self._stagnant_rounds = result.stalled_rounds
 
-        if self._stagnant_rounds >= self.deadlock_rounds:
+        if result.status == DETECTOR_BREAKDOWN:
+            self.session.status = NegotiationStatus.BREAKDOWN
+            self.session.outcome_reason = result.explanation
+            return True
+
+        if result.status == RESOLUTION_SUGGESTED:
             suggested = self.mediator.intervene(self.session)
-
-            if suggested:
-                self.session.history.append(
-                    Message(
-                        sender_id="MEDIATOR",
-                        content=f"Mediator suggests {suggested.amount:.2f}.",
-                        round_number=self.session.current_round,
-                        offer=suggested,
-                        decision="mediator_suggestion",
-                    )
+            if suggested is not None:
+                offer = suggested
+            elif result.resolution_price is not None:
+                offer = Offer(
+                    amount=result.resolution_price,
+                    description="Mediator's suggested midpoint",
+                    terms={"mediator_suggestion": True},
                 )
                 self.session.mediator_interventions += 1
-                self._stagnant_rounds = 0
+            else:
+                self.session.status = NegotiationStatus.BREAKDOWN
+                self.session.outcome_reason = (
+                    "Deadlock detected; no compromise could be calculated."
+                )
                 return True
 
-            self.session.status = NegotiationStatus.BREAKDOWN
-            self.session.outcome_reason = (
-                "Deadlock detected; no compromise could be calculated."
+            self.session.history.append(
+                Message(
+                    sender_id="MEDIATOR",
+                    content=f"Mediator suggests {offer.amount:.2f}.",
+                    round_number=self.session.current_round,
+                    offer=offer,
+                    decision="mediator_suggestion",
+                )
             )
+            # Intervention delivered: reset the detector's stall counter
+            # (mirrors the previous live behavior) but keep its gap history.
+            self.deadlock_detector._stalled_count = 0
+            self._stagnant_rounds = 0
             return True
 
         return False
