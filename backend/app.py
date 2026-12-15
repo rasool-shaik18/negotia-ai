@@ -95,6 +95,7 @@ def _serialize_session(session: NegotiationSession, mode: str = "Simulation") ->
         "outcome_reason": session.outcome_reason,
         "mediator_interventions": session.mediator_interventions,
         "concession_metrics": session.concession_metrics,
+        "token_usage": session.token_usage.model_dump(),
         "agents": [agent.model_dump() for agent in session.agents],
         "history": [
             {

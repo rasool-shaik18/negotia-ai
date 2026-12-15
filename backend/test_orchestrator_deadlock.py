@@ -2,7 +2,8 @@
 Live-integration tests for DeadlockDetector inside backend.orchestrator.
 
 No real API calls: GeminiNegotiationLLM is replaced with a scripted stub
-whose generate_move() returns canned offers. step() is driven directly.
+whose generate_move() returns canned offers (plus a small token_usage dict
+so the existing Token Tracker path also runs). step() is driven directly.
 
 Run:
     python backend/test_orchestrator_deadlock.py
@@ -31,6 +32,12 @@ class StubEngine:
             "proposed_value": item.get("amount"),
             "secondary_terms": [],
             "message": "Stub move for testing.",
+            "token_usage": {
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "total_tokens": 15,
+                "is_estimated": False,
+            },
         }
         return result
 
@@ -97,6 +104,8 @@ class TestOrchestratorDeadlockIntegration(unittest.TestCase):
         # Counted exactly once (Mediator.intervene increments internally).
         self.assertEqual(orchestrator.session.mediator_interventions, 1)
         self.assertEqual(orchestrator.session.status, NegotiationStatus.ONGOING)
+        # Token Tracker still recorded the stubbed LLM calls.
+        self.assertEqual(orchestrator.token_tracker.get_total()["total_tokens"], 6 * 15)
 
     def test_progressing_negotiation_no_suggestion(self):
         # Offers converge by 10 each round -> always PROGRESSING.

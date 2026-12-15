@@ -9,12 +9,12 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@vitejs/plugin-react": "latest",
+    "@vitejs/plugin-react": "^4.3.0",
     "jspdf": "^4.2.1",
     "lucide-react": "^0.468.0",
     "react": "latest",
     "react-dom": "latest",
     "recharts": "^2.15.0",
-    "vite": "latest"
+    "vite": "^5.4.0"
   }
 }

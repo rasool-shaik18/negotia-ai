@@ -12,6 +12,7 @@ import ScenarioCard from './components/ScenarioCard';
 import AgentCard from './components/AgentCard';
 import { jsPDF } from 'jspdf';
 import { scenarios as scenarioTemplates } from './data/scenarios';
+import TokenUsage from './components/TokenUsage';
 import {
   endNegotiation,
   fetchSessionDetail,
@@ -107,6 +108,7 @@ const mapBackendSessionToUi = (data, fallbackAgents = [], fallbackMode = 'Simula
     outcomeReason: data.outcome_reason,
     mediatorInterventions: data.mediator_interventions || 0,
     concessionMetrics: data.concession_metrics || {},
+    tokenUsage: data.token_usage || null,
     unit,
     agents,
     messages: mapBackendHistoryToUi(data.history || [], agents),
@@ -1140,6 +1142,8 @@ function OutcomeReport({ session, onNew, onDashboard }) {
             <Stat icon={<Handshake />} label="Concessions tracked" value={totalConcessions} tone="green" />
             <Stat icon={<Target />} label="Mediator interventions" value={session?.mediatorInterventions || 0} tone="amber" />
           </div>
+
+          <TokenUsage tokenUsage={session?.tokenUsage} />
 
           <div className="report-grid">
             <div className="panel chart-panel">
