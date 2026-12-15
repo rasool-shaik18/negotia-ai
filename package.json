@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@vitejs/plugin-react": "^4.3.0",
+    "jspdf": "^4.2.1",
     "lucide-react": "^0.468.0",
     "react": "latest",
     "react-dom": "latest",

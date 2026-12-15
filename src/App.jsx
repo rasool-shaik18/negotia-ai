@@ -3,13 +3,14 @@ import {
   ArrowRight, ArrowLeft, Sparkles, Play, Eye, Plus, Clock3, CheckCircle2,
   CircleHelp, SlidersHorizontal, Users, MessageSquare, Send, Pause, Square,
   Trophy, TrendingUp, RotateCcw, ChevronRight, WandSparkles, X, Bot, Target,
-  ShieldCheck, Lightbulb, Handshake, BarChart3, Flame, History, RefreshCw
+ShieldCheck, Lightbulb, Handshake, BarChart3, Flame, History, RefreshCw, Download
 } from 'lucide-react';
 import { CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis, LineChart, Line } from 'recharts';
 import Sidebar from './components/Sidebar';
 import Topbar from './components/Topbar';
 import ScenarioCard from './components/ScenarioCard';
 import AgentCard from './components/AgentCard';
+import { jsPDF } from 'jspdf';
 import { scenarios as scenarioTemplates } from './data/scenarios';
 import TokenUsage from './components/TokenUsage';
 import {
@@ -71,6 +72,7 @@ const mapBackendHistoryToUi = (history = [], agents = []) => {
       text: m.content,
       round: m.round_number,
       decision: m.decision,
+      rationale: m.rationale || '',
       offerAmount: m.offer_amount,
       offerTerms: m.offer_terms,
       time: m.timestamp
@@ -302,6 +304,31 @@ function BookmarkIcon() { return <span className="bookmark-glyph">▤</span>; }
 function Stat({ icon, label, value, tone }) {
   return <div className="stat-card"><div className={`stat-icon ${tone}`}>{icon}</div><div><span>{label}</span><strong>{value}</strong></div></div>;
 }
+function getLiveStance(decision, message = '') {
+  const action = String(decision || '').toLowerCase();
+  const text = String(message || '').toLowerCase();
+
+  if (action === 'accept') return 'Cooperative';
+  if (action === 'walk_away') return 'Aggressive';
+  if (action === 'reject') return 'Firm';
+
+  if (
+    text.includes('flexible') ||
+    text.includes('compromise') ||
+    text.includes('willing to meet')
+  ) return 'Cooperative';
+
+  if (
+    text.includes('final offer') ||
+    text.includes('non-negotiable') ||
+    text.includes('firm position')
+  ) return 'Aggressive';
+
+  if (action === 'counteroffer' || action === 'counter') return 'Negotiating';
+
+  return 'Neutral';
+}
+
 function Status({ status }) {
   return <span className={`status-pill ${status === 'Agreement reached' ? 'success' : 'neutral'}`}><i />{status}</span>;
 }
@@ -760,7 +787,7 @@ function NegotiationArena({ scenario, agents, setup, humanAgentId, onFinish, onS
                     </div>
                     <div className="participant-label">
                       <b>{a.name}{isPractice && a.id === humanAgentId ? ' (You)' : ''}</b>
-                      <small>{a.personality}</small>
+                      <small>Live stance: {getLiveStance(latest?.decision, latest?.text)}</small>
                     </div>
                     {latest && (
                       <div className="speech-bubble">
@@ -834,6 +861,12 @@ function NegotiationArena({ scenario, agents, setup, humanAgentId, onFinish, onS
                     </time>
                   </div>
                   <p>{m.text}</p>
+{m.rationale && (
+  <details className="decision-explanation">
+    <summary>View decision explanation</summary>
+    <p>{m.rationale}</p>
+  </details>
+)}
                 </div>
               </div>
             ))}
@@ -954,7 +987,123 @@ function OutcomeReport({ session, onNew, onDashboard }) {
       perAgentSummary: summaries,
     };
   }, [messages, agents, session?.concessionMetrics]);
+    const downloadPdf = () => {
+    const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+    const pageWidth = doc.internal.pageSize.getWidth();
+    const pageHeight = doc.internal.pageSize.getHeight();
+    const margin = 15;
+    let y = 20;
 
+    const addText = (value, bold = false, size = 10) => {
+      doc.setFont('helvetica', bold ? 'bold' : 'normal');
+      doc.setFontSize(size);
+
+      const lines = doc.splitTextToSize(
+        String(value ?? '-'),
+        pageWidth - margin * 2
+      );
+
+      lines.forEach((line) => {
+        if (y > pageHeight - 18) {
+          doc.addPage();
+          y = 20;
+        }
+        doc.text(line, margin, y);
+        y += 6;
+      });
+    };
+
+    const addSection = (heading) => {
+      y += 5;
+      addText(heading, true, 13);
+      y += 2;
+    };
+
+    const pdfValue = (value) =>
+      value !== undefined && value !== null
+        ? `${Number(value).toLocaleString('en-IN')} ${unit}`
+        : 'Not available';
+
+    // Report heading
+    doc.setFillColor(35, 55, 95);
+    doc.rect(0, 0, pageWidth, 35, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(20);
+    doc.text('NEGOTIA AI', margin, 15);
+    doc.setFontSize(12);
+    doc.text('NEGOTIATION OUTCOME REPORT', margin, 25);
+
+    doc.setTextColor(35, 35, 35);
+    y = 45;
+
+    addText(`Scenario: ${session?.title || 'Negotiation'}`, true, 12);
+    addText(`Session ID: ${session?.id || 'N/A'}`);
+    addText(`Mode: ${session?.mode || 'Simulation'}`);
+    addText(`Status: ${session?.status || 'Completed'}`);
+    addText(`Report date: ${new Date().toLocaleDateString('en-IN')}`);
+
+    // Negotiation summary
+    addSection('1. NEGOTIATION SUMMARY');
+    addText(`Rounds completed: ${session?.rounds || 1}`);
+    addText(`Participants: ${agents.length}`);
+    addText(`Total messages: ${messages.length}`);
+    addText(`Concessions tracked: ${totalConcessions}`);
+    addText(`Mediator interventions: ${session?.mediatorInterventions || 0}`);
+
+    // Outcome
+    addSection('2. NEGOTIATION OUTCOME');
+    addText(`Final / latest offer: ${finalOffer !== null ? pdfValue(finalOffer) : 'No numeric offer recorded'}`);
+    addText(`Outcome: ${session?.status || 'Not available'}`);
+    addText(`Outcome details: ${session?.outcomeReason || 'No additional details recorded.'}`);
+
+    // Offer movement
+    addSection('3. OFFER MOVEMENT');
+    if (chartData.length) {
+      chartData.forEach((round) => {
+        const offers = activeChartAgents
+          .filter((agent) => round[agent.id] !== undefined)
+          .map((agent) => `${agent.name}: ${pdfValue(round[agent.id])}`)
+          .join(' | ');
+
+        addText(`${round.round}: ${offers || 'No offers recorded'}`);
+      });
+    } else {
+      addText('No numeric offers were recorded.');
+    }
+
+    // Participant performance
+    addSection('4. PARTICIPANT PERFORMANCE');
+    perAgentSummary.forEach(({ agent, first, last, delta, turns, concessionCount }) => {
+      addText(agent.name, true);
+      addText(`Role: ${agent.role || 'N/A'}`);
+      addText(`Personality: ${agent.personality || 'N/A'}`);
+      addText(`Turns: ${turns}`);
+      addText(`Concessions: ${concessionCount}`);
+      addText(`Initial offer: ${pdfValue(first)}`);
+      addText(`Latest offer: ${pdfValue(last)}`);
+      addText(`Offer change: ${first !== undefined ? pdfValue(delta) : 'N/A'}`);
+      y += 3;
+    });
+
+    // Conversation transcript
+    addSection('5. CONVERSATION TRANSCRIPT');
+    messages.forEach((message) => {
+      const sender = message.agent?.name || message.sender_id || 'Unknown';
+      const decision = String(message.decision || 'move').toUpperCase();
+      const offer = message.offerAmount != null
+        ? ` | Offer: ${pdfValue(message.offerAmount)}`
+        : '';
+
+      addText(`${sender} | ${decision}${offer}`, true);
+      addText(message.text || 'No message text');
+      addText(`Round: ${message.round || 1} | Time: ${message.time || 'N/A'}`);
+      y += 3;
+    });
+
+    const filename = `NegotiaAI_Report_${String(session?.id || 'session').replace(/[^a-z0-9_-]/gi, '_')}.pdf`;
+    doc.save(filename);
+  };
   return (
     <div className="page-content report-page">
       <div className="report-heading">
@@ -1110,8 +1259,15 @@ function OutcomeReport({ session, onNew, onDashboard }) {
       )}
 
       <div className="report-actions">
-        <button className="btn btn-outline" onClick={onDashboard}><ArrowLeft size={16} /> Back to dashboard</button>
-        <button className="btn btn-primary" onClick={onNew}><RotateCcw size={16} /> New negotiation</button>
+        <button className="btn btn-outline" onClick={onDashboard}>
+          <ArrowLeft size={16} /> Back to dashboard
+        </button>
+        <button className="btn btn-primary" onClick={downloadPdf}>
+          <Download size={16} /> Download PDF
+        </button>
+        <button className="btn btn-primary" onClick={onNew}>
+          <RotateCcw size={16} /> New negotiation
+         </button>
       </div>
     </div>
   );

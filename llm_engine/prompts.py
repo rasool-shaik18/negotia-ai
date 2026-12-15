@@ -78,8 +78,8 @@ STRICT DECISION RULES:
 5. If `action` is "offer" or "counter", `proposed_value` MUST be a valid number.
 6. If `action` is "accept", `proposed_value` MUST equal `last_offer` (never accept if `last_offer` is None).
 7. Choose `action="walk"` if it is the final round and the opponent's offer violates your Hard Walk-Away Limit with no viable bridge.
-8. Keep `message` crisp, natural, and persuasive (2–4 sentences). Never mention JSON, schemas, or your secret limit."""
-
+8. Keep `message` crisp, natural, and persuasive (2-4 sentences). Never mention JSON, schemas, or your secret limit.
+9. Provide decision_explanation as a short, user-facing explanation (1-2 sentences). Do not reveal private limits or hidden strategy."""
 
 def build_user_prompt(
     agent_name: str,

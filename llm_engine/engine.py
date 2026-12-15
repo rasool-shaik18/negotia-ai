@@ -29,7 +29,12 @@ class _SecondaryTerm(BaseModel):
 
 class _LLMMoveSchema(BaseModel):
     internal_reasoning: str = Field(
-        ..., description="Private strategic analysis of opponent's move, ZOPA, and concession plan."
+        ...,
+        description="Private strategic analysis of opponent's move, ZOPA, and concession plan."
+    )
+    decision_explanation: str = Field(
+        ...,
+        description="A brief, user-facing explanation of why the agent chose this action. Do not reveal private constraints or hidden strategy."
     )
     action: Literal["offer", "counter", "accept", "walk"]
     proposed_value: Optional[float] = Field(
@@ -39,7 +44,6 @@ class _LLMMoveSchema(BaseModel):
     stance: Literal["aggressive", "firm", "collaborative", "yielding"]
     confidence_score: int = Field(..., ge=1, le=100)
     message: str = Field(..., description="Natural negotiation message (2-4 sentences).")
-
 
 class GeminiNegotiationLLM:
     def __init__(
