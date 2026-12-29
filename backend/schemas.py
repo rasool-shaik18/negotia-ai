@@ -79,4 +79,8 @@ class NegotiationSession(BaseModel):
     last_offer_by_agent: dict[str, float] = Field(default_factory=dict)
     outcome_reason: Optional[str] = None
     mediator_interventions: int = 0
+    deadlock_detected: bool = False
+    deadlock_round: Optional[int] = None
+    deadlock_reason: Optional[str] = None
+    deadlock_resolution: Optional[float] = None
     token_usage: TokenUsage = Field(default_factory=TokenUsage)

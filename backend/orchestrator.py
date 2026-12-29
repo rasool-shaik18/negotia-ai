@@ -289,6 +289,10 @@ class Orchestrator:
             return True
 
         if result.status == RESOLUTION_SUGGESTED:
+            self.session.deadlock_detected = True
+            self.session.deadlock_round = completed_rounds
+            self.session.deadlock_reason = result.explanation
+            self.session.deadlock_resolution = result.resolution_price
             suggested = self.mediator.intervene(self.session)
             if suggested is not None:
                 offer = suggested

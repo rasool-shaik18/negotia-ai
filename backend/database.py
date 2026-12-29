@@ -37,6 +37,10 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 max_rounds INTEGER NOT NULL,
                 outcome_reason TEXT,
                 mediator_interventions INTEGER NOT NULL DEFAULT 0,
+                deadlock_detected INTEGER NOT NULL DEFAULT 0,
+                deadlock_round INTEGER,
+                deadlock_reason TEXT,
+                deadlock_resolution REAL,
                 agents_json TEXT NOT NULL,
                 concession_metrics_json TEXT NOT NULL,
                 token_usage_json TEXT NOT NULL DEFAULT '{}',
@@ -64,6 +68,14 @@ def init_db(db_path: Path = DB_PATH) -> None:
         # Safely migrate older negotia.db files that lack the token_usage_json column
         if "token_usage_json" not in cols:
             conn.execute("ALTER TABLE sessions ADD COLUMN token_usage_json TEXT NOT NULL DEFAULT '{}';")
+        for col, ddl in [
+            ("deadlock_detected", "ALTER TABLE sessions ADD COLUMN deadlock_detected INTEGER NOT NULL DEFAULT 0;"),
+            ("deadlock_round", "ALTER TABLE sessions ADD COLUMN deadlock_round INTEGER;"),
+            ("deadlock_reason", "ALTER TABLE sessions ADD COLUMN deadlock_reason TEXT;"),
+            ("deadlock_resolution", "ALTER TABLE sessions ADD COLUMN deadlock_resolution REAL;"),
+        ]:
+            if col not in cols:
+                conn.execute(ddl)
 
 
 def save_session(
@@ -82,8 +94,9 @@ def save_session(
             INSERT OR REPLACE INTO sessions (
                 session_id, scenario_name, mode, status, rounds_completed,
                 max_rounds, outcome_reason, mediator_interventions,
+                deadlock_detected, deadlock_round, deadlock_reason, deadlock_resolution,
                 agents_json, concession_metrics_json, token_usage_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 session.session_id,
@@ -94,6 +107,10 @@ def save_session(
                 session.max_rounds,
                 session.outcome_reason,
                 session.mediator_interventions,
+                1 if session.deadlock_detected else 0,
+                session.deadlock_round,
+                session.deadlock_reason,
+                session.deadlock_resolution,
                 json.dumps([agent.model_dump() for agent in session.agents]),
                 json.dumps(session.concession_metrics),
                 json.dumps(session.token_usage.model_dump()),
@@ -169,6 +186,10 @@ def get_session(session_id: str, db_path: Path = DB_PATH) -> Optional[dict[str, 
     data = dict(session_row)
     data["agents"] = json.loads(data.pop("agents_json"))
     data["concession_metrics"] = json.loads(data.pop("concession_metrics_json"))
+    data["deadlock_detected"] = bool(data.pop("deadlock_detected", 0))
+    data["deadlock_round"] = data.pop("deadlock_round", None)
+    data["deadlock_reason"] = data.pop("deadlock_reason", None)
+    data["deadlock_resolution"] = data.pop("deadlock_resolution", None)
     data["token_usage"] = json.loads(data.pop("token_usage_json", "{}") or "{}")
     data["history"] = [
         {

@@ -107,7 +107,10 @@ const mapBackendSessionToUi = (data, fallbackAgents = [], fallbackMode = 'Simula
     date: data.created_at || new Date().toISOString(),
     outcomeReason: data.outcome_reason,
     mediatorInterventions: data.mediator_interventions || 0,
-    concessionMetrics: data.concession_metrics || {},
+    deadlockDetected: !!data.deadlock_detected,
+    deadlockRound: data.deadlock_round ?? null,
+    deadlockReason: data.deadlock_reason ?? null,
+    deadlockResolution: data.deadlock_resolution ?? null,
     tokenUsage: data.token_usage || null,
     unit,
     agents,
@@ -1057,6 +1060,17 @@ function OutcomeReport({ session, onNew, onDashboard }) {
     addText(`Outcome: ${session?.status || 'Not available'}`);
     addText(`Outcome details: ${session?.outcomeReason || 'No additional details recorded.'}`);
 
+    addSection('DEADLOCK DETECTION SUMMARY');
+    if (session?.deadlockDetected) {
+      addText(`Deadlock Detected: Yes`);
+      addText(`Detected Round: ${session?.deadlockRound ?? 'N/A'}`);
+      addText(`Detection Reason: ${session?.deadlockReason || 'N/A'}`);
+      addText(`Mediator Intervention: ${session?.mediatorInterventions > 0 ? 'Yes' : 'No'}`);
+      addText(`Resolution Suggestion: ${session?.deadlockResolution != null ? session.deadlockResolution : 'N/A'}`);
+    } else {
+      addText('No Deadlock Detected During This Negotiation.');
+    }
+
     // Offer movement
     addSection('3. OFFER MOVEMENT');
     if (chartData.length) {
@@ -1144,6 +1158,26 @@ function OutcomeReport({ session, onNew, onDashboard }) {
           </div>
 
           <TokenUsage tokenUsage={session?.tokenUsage} />
+
+          <div className="panel" style={{padding:'14px 18px',maxWidth:'460px'}}>
+            <h3 style={{font:'800 14px Manrope',margin:'0 0 8px'}}>Deadlock detection summary</h3>
+            {session?.deadlockDetected ? (
+              <div style={{display:'grid',gap:'6px',fontSize:'11px',color:'#666b84'}}>
+                <div style={{display:'flex',alignItems:'center',gap:'8px'}}>
+                  <span style={{width:'7px',height:'7px',borderRadius:'50%',background:'#df6e8d'}}></span>
+                  <strong style={{color:'#30324d'}}>Deadlock Status: Detected</strong>
+                </div>
+                {session?.deadlockRound != null && <div><strong style={{color:'#30324d'}}>Detection Round:</strong> {session.deadlockRound}</div>}
+                <div><strong style={{color:'#30324d'}}>Mediator Interventions:</strong> {session?.mediatorInterventions || 0}</div>
+                {session?.deadlockResolution != null && <div><strong style={{color:'#30324d'}}>Resolution Suggestion:</strong> {session.deadlockResolution}</div>}
+              </div>
+            ) : (
+              <div style={{display:'flex',alignItems:'center',gap:'8px',fontSize:'11px',color:'#239b75'}}>
+                <span style={{width:'7px',height:'7px',borderRadius:'50%',background:'#239b75'}}></span>
+                <strong>Deadlock Status: Not Detected</strong>
+              </div>
+            )}
+          </div>
 
           <div className="report-grid">
             <div className="panel chart-panel">
@@ -1386,6 +1420,10 @@ export default function App() {
         date: r.created_at,
         outcomeReason: r.outcome_reason,
         mediatorInterventions: r.mediator_interventions,
+        deadlockDetected: !!r.deadlock_detected,
+        deadlockRound: r.deadlock_round ?? null,
+        deadlockReason: r.deadlock_reason ?? null,
+        deadlockResolution: r.deadlock_resolution ?? null,
         messageCount: r.message_count,
         fromBackend: true,
       }));
