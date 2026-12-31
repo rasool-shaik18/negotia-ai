@@ -3,16 +3,18 @@ import {
   ArrowRight, ArrowLeft, Sparkles, Play, Eye, Plus, Clock3, CheckCircle2,
   CircleHelp, SlidersHorizontal, Users, MessageSquare, Send, Pause, Square,
   Trophy, TrendingUp, RotateCcw, ChevronRight, WandSparkles, X, Bot, Target,
-ShieldCheck, Lightbulb, Handshake, BarChart3, Flame, History, RefreshCw, Download
+  ShieldCheck, Lightbulb, Handshake, BarChart3, Flame, History, RefreshCw,
+  Download, Mic, MicOff, AlertTriangle
 } from 'lucide-react';
-import { CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis, LineChart, Line } from 'recharts';
+import {
+  AreaChart, Area, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis, ReferenceLine
+} from 'recharts';
 import Sidebar from './components/Sidebar';
 import Topbar from './components/Topbar';
 import ScenarioCard from './components/ScenarioCard';
 import AgentCard from './components/AgentCard';
 import { jsPDF } from 'jspdf';
 import { scenarios as scenarioTemplates } from './data/scenarios';
-import TokenUsage from './components/TokenUsage';
 import {
   endNegotiation,
   fetchSessionDetail,
@@ -20,6 +22,7 @@ import {
   sendHumanMove,
   startNegotiation,
   stepNegotiation,
+  transcribeAudio,
 } from './api';
 
 const readStore = (key, fallback) => {
@@ -34,9 +37,9 @@ const COLOR_POOL = ['blue', 'rose', 'violet', 'amber', 'green'];
 const HEX_BY_COLOR = {
   blue: '#4389e8',
   rose: '#e11d48',
-  violet: '#8b5cf6',
-  amber: '#f59e0b',
-  green: '#10b981',
+  violet: '#7c3aed',
+  amber: '#d97706',
+  green: '#059669',
 };
 
 const money = (n) => `₹${Number(n).toLocaleString('en-IN')}`;
@@ -58,12 +61,28 @@ const mapStatusLabel = (status) => {
   return 'No agreement';
 };
 
+const parseMediatorGuidance = (text = '') => {
+  const cleaned = String(text || '').trim();
+  const overcomeMatch = cleaned.match(/HOW TO OVERCOME:\s*(.*)$/i);
+  const detectedMatch = cleaned.match(/DEADLOCK DETECTED:\s*(.*?)(?=HOW TO OVERCOME:|$)/i);
+  if (detectedMatch || overcomeMatch) {
+    return {
+      detected: detectedMatch ? detectedMatch[1].trim() : 'Negotiation progress stalled across consecutive rounds.',
+      overcome: overcomeMatch ? overcomeMatch[1].trim() : cleaned,
+    };
+  }
+  return {
+    detected: 'Offer gap stalled across recent rounds.',
+    overcome: cleaned || 'Consider moving toward the midpoint and trading secondary terms to keep talks moving.',
+  };
+};
+
 const mapBackendHistoryToUi = (history = [], agents = []) => {
   const byId = Object.fromEntries(agents.map((a) => [a.id || a.agent_id, a]));
   return history.map((m, idx) => {
     const isMediator = m.sender_id === 'MEDIATOR';
     const agent = isMediator
-      ? { id: 'MEDIATOR', name: 'Mediator', role: 'Deadlock Mediator', personality: 'Neutral', color: 'amber' }
+      ? { id: 'MEDIATOR', name: 'Deadlock Mediator', role: 'Deadlock Resolution', personality: 'Neutral', color: 'amber' }
       : byId[m.sender_id] || { id: m.sender_id, name: m.sender_id, color: 'blue' };
     return {
       id: `${m.sender_id}-${m.round_number}-${idx}`,
@@ -107,11 +126,15 @@ const mapBackendSessionToUi = (data, fallbackAgents = [], fallbackMode = 'Simula
     date: data.created_at || new Date().toISOString(),
     outcomeReason: data.outcome_reason,
     mediatorInterventions: data.mediator_interventions || 0,
+<<<<<<< HEAD
     deadlockDetected: !!data.deadlock_detected,
     deadlockRound: data.deadlock_round ?? null,
     deadlockReason: data.deadlock_reason ?? null,
     deadlockResolution: data.deadlock_resolution ?? null,
     tokenUsage: data.token_usage || null,
+=======
+    concessionMetrics: data.concession_metrics || {},
+>>>>>>> feature/deadlock-voice-ui
     unit,
     agents,
     messages: mapBackendHistoryToUi(data.history || [], agents),
@@ -128,7 +151,7 @@ const titles = {
   settings: ['Settings', 'Manage your workspace and SQLite backend status.'],
   setup: ['Scenario setup', 'Set the ground rules before configuring agents.'],
   config: ['Agent configuration', 'Define how each participant approaches the negotiation.'],
-  arena: ['Negotiation arena', 'Watch the live Gemini multi-agent conversation unfold.'],
+  arena: ['Negotiation arena', 'Watch the live multi-agent conversation unfold.'],
   outcome: ['Negotiation outcome', 'A structured summary of the negotiation session.'],
 };
 
@@ -154,7 +177,7 @@ function Welcome({ onStart, onLearn }) {
           <div className="hero-kicker"><span className="pulse-dot" /> GENERATIVE AI · NEGOTIATION PRACTICE</div>
           <h1>Every great deal<br />starts with a <span>conversation.</span></h1>
           <p className="hero-description">
-            Explore negotiation strategies, observe intelligent Gemini agents and practise making better decisions in a safe, repeatable environment.
+            Explore negotiation strategies, observe intelligent AI agents and practise making better decisions in a safe, repeatable environment.
           </p>
           <div className="hero-actions">
             <button className="btn btn-primary" onClick={onStart}>Enter the arena <ArrowRight size={17} /></button>
@@ -199,7 +222,7 @@ function Dashboard({ sessions, backendOnline, onNew, onOpen }) {
     <div className="page-content">
       <section className="welcome-banner">
         <div>
-          <span className="eyebrow">YOUR WORKSPACE · {backendOnline ? 'SQLITE + GEMINI LIVE' : 'BACKEND OFFLINE'}</span>
+          <span className="eyebrow">YOUR WORKSPACE · {backendOnline ? 'SQLITE + AI LIVE' : 'BACKEND OFFLINE'}</span>
           <h2>Welcome back, Rasool <span className="wave">✦</span></h2>
           <p>Ready to explore a new perspective? Your next negotiation starts here.</p>
         </div>
@@ -223,7 +246,7 @@ function Dashboard({ sessions, backendOnline, onNew, onOpen }) {
           <div>
             <span className="eyebrow">OBSERVE</span>
             <h3>Simulation mode</h3>
-            <p>Watch live Gemini AI participants negotiate with one another and explore different strategies.</p>
+            <p>Watch live AI participants negotiate with one another and explore different strategies.</p>
           </div>
           <button className="btn btn-primary" onClick={() => onNew('Simulation (AI vs AI)')}>
             Start simulation <ArrowRight size={16} />
@@ -234,7 +257,7 @@ function Dashboard({ sessions, backendOnline, onNew, onOpen }) {
           <div>
             <span className="eyebrow">TAKE PART</span>
             <h3>Practice mode</h3>
-            <p>Step into the conversation, make offers and practise responding to AI participants.</p>
+            <p>Step into the conversation, make offers by typing or speaking, and practise responding to AI participants.</p>
           </div>
           <button className="btn btn-outline" onClick={() => onNew('Practice (Human vs AI)')}>
             Start practising <ArrowRight size={16} />
@@ -307,6 +330,7 @@ function BookmarkIcon() { return <span className="bookmark-glyph">▤</span>; }
 function Stat({ icon, label, value, tone }) {
   return <div className="stat-card"><div className={`stat-icon ${tone}`}>{icon}</div><div><span>{label}</span><strong>{value}</strong></div></div>;
 }
+
 function getLiveStance(decision, message = '') {
   const action = String(decision || '').toLowerCase();
   const text = String(message || '').toLowerCase();
@@ -335,6 +359,7 @@ function getLiveStance(decision, message = '') {
 function Status({ status }) {
   return <span className={`status-pill ${status === 'Agreement reached' ? 'success' : 'neutral'}`}><i />{status}</span>;
 }
+
 function EmptyState({ icon, title, text, action, onClick }) {
   return (
     <div className="empty-state">
@@ -359,7 +384,7 @@ function ScenarioSelection({ selected, onSelect, onCustom, onNext }) {
       </div>
       <div className="section-heading">
         <div><h3>Pre-built scenarios</h3><p>Structured situations with ready-to-configure participants.</p></div>
-        <span className="subtle-count">3 TEMPLATES</span>
+        <span className="subtle-count">{scenarioTemplates.length} TEMPLATES</span>
       </div>
       <div className="scenario-grid">
         {scenarioTemplates.map((s) => (
@@ -394,7 +419,7 @@ function CustomScenarioModal({ onClose, onCreate }) {
           <div><span className="eyebrow">CUSTOM SCENARIO BUILDER</span><h2>Describe your negotiation</h2></div>
           <button className="icon-button" onClick={onClose}><X /></button>
         </div>
-        <p className="modal-copy">Tell us what the situation is about. We'll build an editable participant setup powered by the Gemini backend.</p>
+        <p className="modal-copy">Tell us what the situation is about. We'll build an editable participant setup powered by the AI backend.</p>
         <label className="field-label">SCENARIO DESCRIPTION</label>
         <textarea
           className="textarea"
@@ -422,6 +447,62 @@ function CustomScenarioModal({ onClose, onCreate }) {
               : onCreate(description, count)}
           >
             Create draft scenario <ArrowRight size={16} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function RenameExtraParticipantsModal({ extraAgents, onKeepDefaults, onSaveNames }) {
+  const [drafts, setDrafts] = useState(() =>
+    Object.fromEntries(extraAgents.map((a) => [a.id, a.name]))
+  );
+
+  const labelList = extraAgents.map((a) => a.name).join(', ');
+
+  return (
+    <div className="modal-backdrop" onClick={onKeepDefaults}>
+      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-heading">
+          <div>
+            <span className="eyebrow">EXTRA PARTICIPANTS</span>
+            <h2>Rename {labelList}?</h2>
+          </div>
+          <button className="icon-button" onClick={onKeepDefaults}><X /></button>
+        </div>
+        <p className="modal-copy">
+          Would you like to give custom names to the additional participant(s), or keep them as {labelList}?
+        </p>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginBottom: 20 }}>
+          {extraAgents.map((a) => (
+            <div key={a.id}>
+              <label className="field-label" style={{ display: 'block', marginBottom: 6 }}>
+                {a.name.toUpperCase()}
+              </label>
+              <input
+                type="text"
+                value={drafts[a.id] ?? a.name}
+                onChange={(e) => setDrafts((prev) => ({ ...prev, [a.id]: e.target.value }))}
+                placeholder={`Keep as "${a.name}" or type a role/name (e.g., Finance Lead)`}
+                style={{
+                  width: '100%',
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  border: '1px solid #dfe3f0',
+                  fontSize: 14,
+                  boxSizing: 'border-box',
+                }}
+              />
+            </div>
+          ))}
+        </div>
+        <div className="modal-actions">
+          <button className="btn btn-outline" onClick={onKeepDefaults}>
+            Keep as {extraAgents.length === 1 ? extraAgents[0].name : 'defaults'}
+          </button>
+          <button className="btn btn-primary" onClick={() => onSaveNames(drafts)}>
+            Save names <ArrowRight size={16} />
           </button>
         </div>
       </div>
@@ -526,7 +607,11 @@ function WizardHeader({ step, title, subtitle }) {
 }
 
 function AgentConfiguration({ agents, setAgents, setup, scenario, onBack, onStart }) {
-  const change = (id, personality) => setAgents((prev) => prev.map((a) => (a.id === id ? { ...a, personality } : a)));
+  const changePersonality = (id, personality) =>
+    setAgents((prev) => prev.map((a) => (a.id === id ? { ...a, personality } : a)));
+  const changeName = (id, name) =>
+    setAgents((prev) => prev.map((a) => (a.id === id ? { ...a, name } : a)));
+
   const [humanAgent, setHumanAgent] = useState(agents[0]?.id || 'buyer');
 
   useEffect(() => {
@@ -537,7 +622,7 @@ function AgentConfiguration({ agents, setAgents, setup, scenario, onBack, onStar
 
   return (
     <div className="page-content">
-      <WizardHeader step={2} title="Meet your participants" subtitle="Review each role and choose the personality that shapes how they negotiate." />
+      <WizardHeader step={2} title="Meet your participants" subtitle="Review each role, rename participants if needed, and choose their negotiation personality." />
       <div className="config-summary">
         <div><span className="eyebrow">SCENARIO</span><strong>{scenario.title}</strong></div>
         <div><span className="eyebrow">SESSION</span><strong>{setup.mode} · {setup.participants} participants</strong></div>
@@ -548,7 +633,7 @@ function AgentConfiguration({ agents, setAgents, setup, scenario, onBack, onStar
           <Users size={18} />
           <div>
             <b>Choose your role</b>
-            <p>In Practice Mode, you control one participant while Gemini AI plays the remaining participants.</p>
+            <p>In Practice Mode, you control one participant while AI plays the remaining participants.</p>
           </div>
           <select value={humanAgent} onChange={(e) => setHumanAgent(e.target.value)}>
             {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
@@ -556,11 +641,19 @@ function AgentConfiguration({ agents, setAgents, setup, scenario, onBack, onStar
         </div>
       )}
       <div className="section-heading">
-        <div><h3>Participant configuration</h3><p>Roles and constraints are pre-filled from the scenario. Personalities can be changed.</p></div>
+        <div><h3>Participant configuration</h3><p>Roles and constraints are pre-filled from the scenario. Names and personalities can be changed.</p></div>
         <span className="subtle-count">{agents.length} PARTICIPANTS</span>
       </div>
       <div className="agent-grid">
-        {agents.map((a, i) => <AgentCard key={a.id} agent={a} index={i} onPersonalityChange={change} />)}
+        {agents.map((a, i) => (
+          <AgentCard
+            key={a.id}
+            agent={a}
+            index={i}
+            onPersonalityChange={changePersonality}
+            onNameChange={changeName}
+          />
+        ))}
       </div>
       <div className="personality-guide">
         <div><Flame /><b>Aggressive</b><span>Firm positions, smaller concessions</span></div>
@@ -582,11 +675,19 @@ function NegotiationArena({ scenario, agents, setup, humanAgentId, onFinish, onS
   const [paused, setPaused] = useState(false);
   const [thinking, setThinking] = useState(false);
   const [error, setError] = useState('');
+  const [listening, setListening] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const [micNotice, setMicNotice] = useState('');
 
   const startedRef = useRef(false);
   const mountedRef = useRef(true);
   const savedCompletionRef = useRef(false);
   const messagesEndRef = useRef(null);
+  const mediaRecorderRef = useRef(null);
+  const mediaStreamRef = useRef(null);
+  const audioChunksRef = useRef([]);
+  const cancelRecordingRef = useRef(false);
+  const baseInputRef = useRef('');
 
   const sessionId = backendData?.session_id;
   const status = backendData?.status || 'ongoing';
@@ -595,6 +696,7 @@ function NegotiationArena({ scenario, agents, setup, humanAgentId, onFinish, onS
   const activeIndex = backendData?.current_agent_index ?? 0;
   const activeAgent = agents[activeIndex] || agents[0];
   const isHumanTurn = isPractice && !finished && activeAgent?.id === humanAgentId;
+  const canUseComposer = isPractice && isHumanTurn && !finished && !thinking && !transcribing;
 
   const uiSession = useMemo(() => {
     if (!backendData) return null;
@@ -603,9 +705,149 @@ function NegotiationArena({ scenario, agents, setup, humanAgentId, onFinish, onS
 
   const messages = uiSession?.messages || [];
 
+  const latestDeadlock = useMemo(() => {
+    const mediatorMsg = [...messages].reverse().find((m) => m.sender_id === 'MEDIATOR');
+    if (!mediatorMsg) return null;
+    return {
+      ...mediatorMsg,
+      ...parseMediatorGuidance(mediatorMsg.text),
+    };
+  }, [messages]);
+
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }, [messages.length]);
+
+  const releaseMicStream = () => {
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+  };
+
+  const stopVoiceInput = (cancel = false) => {
+    cancelRecordingRef.current = cancel;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {
+        releaseMicStream();
+      }
+    } else {
+      releaseMicStream();
+    }
+    setListening(false);
+  };
+
+  useEffect(() => {
+    if (!isHumanTurn && listening) {
+      stopVoiceInput(true);
+    }
+  }, [isHumanTurn, listening]);
+
+  useEffect(() => {
+    return () => stopVoiceInput(true);
+  }, []);
+
+  const blobToBase64 = (blob) =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const result = String(reader.result || '');
+        const idx = result.indexOf(',');
+        resolve(idx >= 0 ? result.slice(idx + 1) : result);
+      };
+      reader.onerror = () => reject(new Error('Could not read recorded audio.'));
+      reader.readAsDataURL(blob);
+    });
+
+  const toggleVoiceInput = async () => {
+    setMicNotice('');
+
+    if (listening) {
+      stopVoiceInput(false);
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setMicNotice('Microphone recording is not supported in this browser.');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      audioChunksRef.current = [];
+      cancelRecordingRef.current = false;
+      baseInputRef.current = input.trim();
+
+      const preferredTypes = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/ogg;codecs=opus',
+        'audio/mp4',
+      ];
+      const chosenMime = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) || '';
+      const recorder = chosenMime
+        ? new MediaRecorder(stream, { mimeType: chosenMime })
+        : new MediaRecorder(stream);
+
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        releaseMicStream();
+        mediaRecorderRef.current = null;
+
+        if (cancelRecordingRef.current || !mountedRef.current) return;
+
+        const mime = recorder.mimeType || chosenMime || 'audio/webm';
+        const blob = new Blob(audioChunksRef.current, { type: mime });
+        audioChunksRef.current = [];
+
+        if (blob.size < 400) {
+          setMicNotice('Recording was too short. Click the mic, speak clearly, then click again.');
+          return;
+        }
+
+        setTranscribing(true);
+        try {
+          const base64Audio = await blobToBase64(blob);
+          const transcript = await transcribeAudio(base64Audio, mime);
+          if (mountedRef.current) {
+            if (transcript.trim()) {
+              const combined = [baseInputRef.current, transcript.trim()].filter(Boolean).join(' ');
+              setInput(combined);
+              setMicNotice('');
+            } else {
+              setMicNotice('Could not hear speech clearly. Try again.');
+            }
+          }
+        } catch (err) {
+          if (mountedRef.current) {
+            setMicNotice(err.message || 'Voice transcription failed.');
+          }
+        } finally {
+          if (mountedRef.current) setTranscribing(false);
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setListening(true);
+    } catch (err) {
+      releaseMicStream();
+      setListening(false);
+      if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+        setMicNotice('Microphone permission blocked. Allow mic access in your browser address bar.');
+      } else {
+        setMicNotice('Could not access microphone. Check your laptop mic settings.');
+      }
+    }
+  };
 
   // 1. Initialize live session on the FastAPI backend
   useEffect(() => {
@@ -647,7 +889,7 @@ function NegotiationArena({ scenario, agents, setup, humanAgentId, onFinish, onS
     };
   }, []);
 
-  // 2. Run one Gemini turn
+  // 2. Run one AI turn
   const runNextAiStep = async () => {
     if (!sessionId || finished || thinking) return;
     setThinking(true);
@@ -683,10 +925,12 @@ function NegotiationArena({ scenario, agents, setup, humanAgentId, onFinish, onS
   }, [finished, uiSession]);
 
   const handleHumanSubmit = async (customAction = null, customMessage = null) => {
+    stopVoiceInput(true);
     const text = (customMessage ?? input).trim();
     if (!sessionId || !text || thinking || finished) return;
     setThinking(true);
     setError('');
+    setMicNotice('');
     setInput('');
     try {
       const updated = await sendHumanMove(sessionId, {
@@ -703,6 +947,7 @@ function NegotiationArena({ scenario, agents, setup, humanAgentId, onFinish, onS
   };
 
   const handleFinish = async (desiredStatus = 'agreement') => {
+    stopVoiceInput(true);
     if (finished && uiSession) {
       onFinish(uiSession);
       return;
@@ -719,11 +964,13 @@ function NegotiationArena({ scenario, agents, setup, humanAgentId, onFinish, onS
     }
   };
 
+  const deadlockOvercome = Boolean(latestDeadlock && status === 'agreement');
+
   return (
     <div className="page-content arena-page">
       <div className="arena-heading">
         <div>
-          <span className="eyebrow">LIVE GEMINI SESSION</span>
+          <span className="eyebrow">LIVE SESSION</span>
           <h2>
             Negotiation arena{' '}
             <span className="live-tag"><i /> {isPractice ? 'PRACTICE' : 'SIMULATION'} MODE</span>
@@ -750,6 +997,69 @@ function NegotiationArena({ scenario, agents, setup, humanAgentId, onFinish, onS
         </div>
       )}
 
+      {latestDeadlock && (
+        <div
+          style={{
+            marginBottom: 16,
+            padding: '14px 18px',
+            borderRadius: 14,
+            border: deadlockOvercome ? '1px solid #86efac' : '1px solid #fcd34d',
+            background: deadlockOvercome
+              ? 'linear-gradient(135deg, #f0fdf4 0%, #ecfdf5 100%)'
+              : 'linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%)',
+            color: deadlockOvercome ? '#166534' : '#92400e',
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: 14,
+            boxShadow: '0 4px 14px rgba(15, 23, 42, 0.05)',
+          }}
+        >
+          <div
+            style={{
+              width: 36,
+              height: 36,
+              borderRadius: 10,
+              background: deadlockOvercome ? '#dcfce7' : '#fde68a',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+              marginTop: 2,
+            }}
+          >
+            {deadlockOvercome ? <CheckCircle2 size={20} /> : <AlertTriangle size={20} />}
+          </div>
+          <div style={{ flex: 1 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 4 }}>
+              <strong style={{ fontSize: 14, letterSpacing: '0.02em' }}>
+                {deadlockOvercome
+                  ? 'DEADLOCK OVERCOME — AGREEMENT REACHED'
+                  : 'DEADLOCK DETECTED — NEGOTIATION CONTINUING'}
+              </strong>
+              {latestDeadlock.offerAmount != null && (
+                <span
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 600,
+                    padding: '2px 9px',
+                    borderRadius: 999,
+                    background: deadlockOvercome ? '#bbf7d0' : '#fde68a',
+                  }}
+                >
+                  Suggested Midpoint: {formatUnitValue(latestDeadlock.offerAmount, uiSession?.unit)}
+                </span>
+              )}
+            </div>
+            <p style={{ margin: '0 0 4px', fontSize: 13, lineHeight: 1.5 }}>
+              <b>Stalemate:</b> {latestDeadlock.detected}
+            </p>
+            <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5 }}>
+              <b>How to overcome:</b> {latestDeadlock.overcome}
+            </p>
+          </div>
+        </div>
+      )}
+
       <div className="arena-layout">
         <section className="arena-main">
           <div className="table-stage">
@@ -773,7 +1083,6 @@ function NegotiationArena({ scenario, agents, setup, humanAgentId, onFinish, onS
                 <div className="table-logo">
                   <Handshake size={30} />
                   <b>NEGOTIA AI</b>
-                  <small>{finished ? mapStatusLabel(status).toUpperCase() : 'GEMINI FLASH LIVE'}</small>
                 </div>
               </div>
               {agents.map((a, i) => {
@@ -809,9 +1118,9 @@ function NegotiationArena({ scenario, agents, setup, humanAgentId, onFinish, onS
                   : paused
                     ? 'Session paused'
                     : thinking
-                      ? `Waiting for ${activeAgent?.name} (Gemini Flash)…`
+                      ? `Waiting for ${activeAgent?.name}…`
                       : isHumanTurn
-                        ? `Your turn as ${activeAgent?.name} — enter your response`
+                        ? `Your turn as ${activeAgent?.name} — type or speak your response`
                         : `${activeAgent?.name || 'Next participant'} is next`}
               </span>
               <span>{messages.length} messages exchanged</span>
@@ -841,38 +1150,66 @@ function NegotiationArena({ scenario, agents, setup, humanAgentId, onFinish, onS
 
         <aside className="conversation-panel">
           <div className="conversation-header">
-            <div><h3>Conversation</h3><p>Live backend transcript</p></div>
+            <div><h3>Conversation</h3><p>Live transcript</p></div>
             <span className="chat-count">{messages.length}</span>
           </div>
           <div className="conversation-messages">
             {messages.length === 0 && (
               <div className="chat-message">
                 <div className="chat-body">
-                  <p style={{ opacity: 0.7 }}>{thinking ? 'Starting Gemini negotiation session…' : 'Waiting for opening offer…'}</p>
+                  <p style={{ opacity: 0.7 }}>{thinking ? 'Starting negotiation session…' : 'Waiting for opening offer…'}</p>
                 </div>
               </div>
             )}
-            {messages.map((m) => (
-              <div className="chat-message" key={m.id}>
-                <div className={`chat-avatar ${m.agent?.color || 'blue'}`}>{m.agent?.name?.slice(0, 1) || '?'}</div>
-                <div className="chat-body">
-                  <div className="chat-meta">
-                    <b>{m.agent?.name || 'Participant'}</b>
-                    <time>
-                      R{m.round} · {String(m.decision || 'move').toUpperCase()}
-                      {m.offerAmount != null ? ` (${formatUnitValue(m.offerAmount, uiSession?.unit)})` : ''}
-                    </time>
+            {messages.map((m) => {
+              const isMediator = m.sender_id === 'MEDIATOR';
+              const guidance = isMediator ? parseMediatorGuidance(m.text) : null;
+              return (
+                <div
+                  className="chat-message"
+                  key={m.id}
+                  style={
+                    isMediator
+                      ? {
+                          background: '#fffbeb',
+                          border: '1px solid #fcd34d',
+                          borderRadius: 12,
+                          padding: '10px 12px',
+                        }
+                      : undefined
+                  }
+                >
+                  <div className={`chat-avatar ${m.agent?.color || 'blue'}`}>
+                    {isMediator ? '!' : (m.agent?.name?.slice(0, 1) || '?')}
                   </div>
-                  <p>{m.text}</p>
-{m.rationale && (
-  <details className="decision-explanation">
-    <summary>View decision explanation</summary>
-    <p>{m.rationale}</p>
-  </details>
-)}
+                  <div className="chat-body">
+                    <div className="chat-meta">
+                      <b style={isMediator ? { color: '#b45309' } : undefined}>
+                        {m.agent?.name || 'Participant'}
+                      </b>
+                      <time>
+                        R{m.round} · {isMediator ? 'DEADLOCK DETECTED' : String(m.decision || 'move').toUpperCase()}
+                        {m.offerAmount != null ? ` (${formatUnitValue(m.offerAmount, uiSession?.unit)})` : ''}
+                      </time>
+                    </div>
+                    {isMediator && guidance ? (
+                      <div style={{ fontSize: 13, lineHeight: 1.5, color: '#78350f' }}>
+                        <p style={{ margin: '0 0 6px' }}><b>Deadlock Detected:</b> {guidance.detected}</p>
+                        <p style={{ margin: 0 }}><b>How to Overcome:</b> {guidance.overcome}</p>
+                      </div>
+                    ) : (
+                      <p>{m.text}</p>
+                    )}
+                    {m.rationale && (
+                      <details className="decision-explanation">
+                        <summary>View decision explanation</summary>
+                        <p>{m.rationale}</p>
+                      </details>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
             <div ref={messagesEndRef} />
           </div>
 
@@ -895,11 +1232,44 @@ function NegotiationArena({ scenario, agents, setup, humanAgentId, onFinish, onS
             </div>
           )}
 
+          {(listening || transcribing || micNotice) && (
+            <div
+              style={{
+                padding: '6px 14px 0',
+                fontSize: 12,
+                color: listening ? '#dc2626' : transcribing ? '#4f46e5' : '#b45309',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                fontWeight: 500,
+              }}
+            >
+              {listening ? (
+                <>
+                  <span
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: '50%',
+                      background: '#dc2626',
+                      display: 'inline-block',
+                    }}
+                  />
+                  Recording… click the mic again when finished speaking
+                </>
+              ) : transcribing ? (
+                'Transcribing your voice…'
+              ) : (
+                micNotice
+              )}
+            </div>
+          )}
+
           <div className="chat-composer">
             <textarea
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              disabled={!isPractice || !isHumanTurn || finished || thinking}
+              disabled={!canUseComposer}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
@@ -907,24 +1277,49 @@ function NegotiationArena({ scenario, agents, setup, humanAgentId, onFinish, onS
                 }
               }}
               placeholder={
-                !isPractice
-                  ? 'AI vs AI simulation running live via FastAPI + Gemini…'
-                  : isHumanTurn
-                    ? 'Type your offer (include a number, e.g. 92000) or response…'
-                    : 'Waiting for AI participant to respond…'
+                isPractice
+                  ? listening
+                    ? 'Recording… click mic to stop'
+                    : transcribing
+                      ? 'Transcribing…'
+                      : 'Your response'
+                  : 'Simulation in progress…'
               }
               rows="2"
             />
+            {isPractice && (
+              <button
+                type="button"
+                onClick={toggleVoiceInput}
+                disabled={!canUseComposer && !listening}
+                title={listening ? 'Stop recording & transcribe' : 'Speak your response'}
+                aria-label={listening ? 'Stop recording & transcribe' : 'Speak your response'}
+                style={{
+                  width: 42,
+                  height: 42,
+                  borderRadius: 12,
+                  border: listening ? '1px solid #ef4444' : '1px solid #dfe3f0',
+                  background: listening ? '#fee2e2' : '#ffffff',
+                  color: listening ? '#dc2626' : '#475569',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: (canUseComposer || listening) ? 'pointer' : 'not-allowed',
+                  opacity: (canUseComposer || listening) ? 1 : 0.45,
+                  flexShrink: 0,
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                {listening ? <MicOff size={17} /> : <Mic size={17} />}
+              </button>
+            )}
             <button
               className="send-button"
               onClick={() => handleHumanSubmit()}
-              disabled={!isPractice || !isHumanTurn || !input.trim() || thinking || finished}
+              disabled={!canUseComposer || !input.trim()}
             >
               <Send size={17} />
             </button>
-          </div>
-          <div className="chat-footnote">
-            Connected to FastAPI + Gemini Flash · Saved automatically to SQLite (`negotia.db`).
           </div>
         </aside>
       </div>
@@ -939,25 +1334,105 @@ function NegotiationArena({ scenario, agents, setup, humanAgentId, onFinish, onS
   );
 }
 
+function OfferChartTooltip({ active, payload, label, unit }) {
+  if (!active || !payload?.length) return null;
+  const values = payload
+    .map((entry) => Number(entry.value))
+    .filter((v) => !Number.isNaN(v));
+  const spread = values.length >= 2 ? Math.max(...values) - Math.min(...values) : null;
+
+  return (
+    <div
+      style={{
+        background: '#0f172a',
+        color: '#f8fafc',
+        borderRadius: 12,
+        padding: '10px 14px',
+        boxShadow: '0 12px 28px rgba(15, 23, 42, 0.25)',
+        border: '1px solid rgba(148, 163, 184, 0.2)',
+        minWidth: 180,
+      }}
+    >
+      <div style={{ fontSize: 11, fontWeight: 700, color: '#94a3b8', letterSpacing: '0.06em', marginBottom: 8 }}>
+        {String(label).replace(/^R/, 'ROUND ')}
+      </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        {payload.map((entry) => (
+          <div
+            key={entry.dataKey}
+            style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, fontSize: 13 }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, color: '#e2e8f0' }}>
+              <span
+                style={{
+                  width: 9,
+                  height: 9,
+                  borderRadius: '50%',
+                  background: entry.color,
+                  display: 'inline-block',
+                }}
+              />
+              {entry.name}
+            </span>
+            <strong style={{ color: '#ffffff' }}>{formatUnitValue(entry.value, unit)}</strong>
+          </div>
+        ))}
+      </div>
+      {spread !== null && (
+        <div
+          style={{
+            marginTop: 8,
+            paddingTop: 7,
+            borderTop: '1px solid rgba(148, 163, 184, 0.2)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            fontSize: 12,
+            color: '#cbd5e1',
+          }}
+        >
+          <span>Offer gap</span>
+          <b style={{ color: spread === 0 ? '#34d399' : '#fbbf24' }}>
+            {formatUnitValue(spread, unit)}
+          </b>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function OutcomeReport({ session, onNew, onDashboard }) {
   const [tab, setTab] = useState('Overview');
   const agents = session?.agents || [];
   const messages = session?.messages || [];
   const unit = session?.unit || '';
 
-  const { chartData, activeChartAgents, finalOffer, totalConcessions, perAgentSummary } = useMemo(() => {
+  const {
+    chartData,
+    activeChartAgents,
+    finalOffer,
+    mediatorMidpoint,
+    yDomain,
+    totalConcessions,
+    perAgentSummary,
+  } = useMemo(() => {
     const byRound = new Map();
     const agentOfferHistory = {};
     let lastNumeric = null;
+    let lastMediatorOffer = null;
 
     messages.forEach((m) => {
-      if (m.offerAmount !== null && m.offerAmount !== undefined && m.sender_id !== 'MEDIATOR') {
-        lastNumeric = m.offerAmount;
+      if (m.sender_id === 'MEDIATOR' && m.offerAmount !== null && m.offerAmount !== undefined) {
+        lastMediatorOffer = Number(m.offerAmount);
+        return;
+      }
+      if (m.offerAmount !== null && m.offerAmount !== undefined) {
+        const val = Number(m.offerAmount);
+        lastNumeric = val;
         const rKey = `R${m.round || 1}`;
         if (!byRound.has(rKey)) byRound.set(rKey, { round: rKey });
-        byRound.get(rKey)[m.sender_id] = m.offerAmount;
+        byRound.get(rKey)[m.sender_id] = val;
         if (!agentOfferHistory[m.sender_id]) agentOfferHistory[m.sender_id] = [];
-        agentOfferHistory[m.sender_id].push(m.offerAmount);
+        agentOfferHistory[m.sender_id].push(val);
       }
     });
 
@@ -965,6 +1440,28 @@ function OutcomeReport({ session, onNew, onDashboard }) {
     const chartAgents = agents.filter((a) => agentOfferHistory[a.id]?.length);
     const concessionMetrics = session?.concessionMetrics || {};
     const totalCons = Object.values(concessionMetrics).reduce((acc, arr) => acc + (arr?.length || 0), 0);
+
+    const allNumbers = [];
+    chartRows.forEach((row) => {
+      chartAgents.forEach((a) => {
+        if (typeof row[a.id] === 'number') allNumbers.push(row[a.id]);
+      });
+    });
+    if (lastMediatorOffer !== null) allNumbers.push(lastMediatorOffer);
+
+    let computedDomain = ['auto', 'auto'];
+    if (allNumbers.length) {
+      const minVal = Math.min(...allNumbers);
+      const maxVal = Math.max(...allNumbers);
+      const span = maxVal - minVal || Math.max(Math.abs(maxVal) * 0.2, 1);
+      const pad = span * 0.2;
+      const lower = Math.max(0, minVal - pad);
+      const upper = maxVal + pad;
+      computedDomain = [
+        maxVal >= 1000 ? Math.floor(lower / 1000) * 1000 : Number(lower.toFixed(1)),
+        maxVal >= 1000 ? Math.ceil(upper / 1000) * 1000 : Number(upper.toFixed(1)),
+      ];
+    }
 
     const summaries = agents.map((a) => {
       const offers = agentOfferHistory[a.id] || [];
@@ -986,11 +1483,24 @@ function OutcomeReport({ session, onNew, onDashboard }) {
       chartData: chartRows,
       activeChartAgents: chartAgents,
       finalOffer: lastNumeric,
+      mediatorMidpoint: lastMediatorOffer,
+      yDomain: computedDomain,
       totalConcessions: totalCons,
       perAgentSummary: summaries,
     };
   }, [messages, agents, session?.concessionMetrics]);
-    const downloadPdf = () => {
+
+  const formatYAxisTick = (v) => {
+    const num = Number(v);
+    if (Number.isNaN(num)) return String(v);
+    const lower = String(unit).toLowerCase();
+    if (lower.includes('lpa')) return `₹${num}L`;
+    if (lower.includes('lakh')) return `₹${num}L`;
+    if (Math.abs(num) >= 1000) return `₹${(num / 1000).toFixed(num % 1000 === 0 ? 0 : 1)}k`;
+    return `${num}`;
+  };
+
+  const downloadPdf = () => {
     const doc = new jsPDF({ unit: 'mm', format: 'a4' });
     const pageWidth = doc.internal.pageSize.getWidth();
     const pageHeight = doc.internal.pageSize.getHeight();
@@ -1027,7 +1537,6 @@ function OutcomeReport({ session, onNew, onDashboard }) {
         ? `${Number(value).toLocaleString('en-IN')} ${unit}`
         : 'Not available';
 
-    // Report heading
     doc.setFillColor(35, 55, 95);
     doc.rect(0, 0, pageWidth, 35, 'F');
     doc.setTextColor(255, 255, 255);
@@ -1046,7 +1555,6 @@ function OutcomeReport({ session, onNew, onDashboard }) {
     addText(`Status: ${session?.status || 'Completed'}`);
     addText(`Report date: ${new Date().toLocaleDateString('en-IN')}`);
 
-    // Negotiation summary
     addSection('1. NEGOTIATION SUMMARY');
     addText(`Rounds completed: ${session?.rounds || 1}`);
     addText(`Participants: ${agents.length}`);
@@ -1054,12 +1562,12 @@ function OutcomeReport({ session, onNew, onDashboard }) {
     addText(`Concessions tracked: ${totalConcessions}`);
     addText(`Mediator interventions: ${session?.mediatorInterventions || 0}`);
 
-    // Outcome
     addSection('2. NEGOTIATION OUTCOME');
     addText(`Final / latest offer: ${finalOffer !== null ? pdfValue(finalOffer) : 'No numeric offer recorded'}`);
     addText(`Outcome: ${session?.status || 'Not available'}`);
     addText(`Outcome details: ${session?.outcomeReason || 'No additional details recorded.'}`);
 
+<<<<<<< HEAD
     addSection('DEADLOCK DETECTION SUMMARY');
     if (session?.deadlockDetected) {
       addText(`Deadlock Detected: Yes`);
@@ -1072,6 +1580,8 @@ function OutcomeReport({ session, onNew, onDashboard }) {
     }
 
     // Offer movement
+=======
+>>>>>>> feature/deadlock-voice-ui
     addSection('3. OFFER MOVEMENT');
     if (chartData.length) {
       chartData.forEach((round) => {
@@ -1086,7 +1596,6 @@ function OutcomeReport({ session, onNew, onDashboard }) {
       addText('No numeric offers were recorded.');
     }
 
-    // Participant performance
     addSection('4. PARTICIPANT PERFORMANCE');
     perAgentSummary.forEach(({ agent, first, last, delta, turns, concessionCount }) => {
       addText(agent.name, true);
@@ -1100,7 +1609,6 @@ function OutcomeReport({ session, onNew, onDashboard }) {
       y += 3;
     });
 
-    // Conversation transcript
     addSection('5. CONVERSATION TRANSCRIPT');
     messages.forEach((message) => {
       const sender = message.agent?.name || message.sender_id || 'Unknown';
@@ -1118,6 +1626,7 @@ function OutcomeReport({ session, onNew, onDashboard }) {
     const filename = `NegotiaAI_Report_${String(session?.id || 'session').replace(/[^a-z0-9_-]/gi, '_')}.pdf`;
     doc.save(filename);
   };
+
   return (
     <div className="page-content report-page">
       <div className="report-heading">
@@ -1157,6 +1666,7 @@ function OutcomeReport({ session, onNew, onDashboard }) {
             <Stat icon={<Target />} label="Mediator interventions" value={session?.mediatorInterventions || 0} tone="amber" />
           </div>
 
+<<<<<<< HEAD
           <TokenUsage tokenUsage={session?.tokenUsage} />
 
           <div className="panel" style={{padding:'14px 18px',maxWidth:'460px'}}>
@@ -1179,45 +1689,129 @@ function OutcomeReport({ session, onNew, onDashboard }) {
             )}
           </div>
 
+=======
+>>>>>>> feature/deadlock-voice-ui
           <div className="report-grid">
             <div className="panel chart-panel">
-              <div className="panel-heading">
-                <div><h3>Offer movement</h3><p>Actual offer values proposed across rounds</p></div>
-                <span className="chart-legend">
+              <div className="panel-heading" style={{ alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
+                <div>
+                  <h3>Offer convergence & movement</h3>
+                  <p>Round-by-round trajectory{mediatorMidpoint !== null ? ' with mediator compromise midpoint' : ''}</p>
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                   {activeChartAgents.map((a) => (
-                    <span key={a.id} style={{ marginLeft: 10 }}>
-                      <i style={{ background: HEX_BY_COLOR[a.color] || '#4389e8', display: 'inline-block', width: 8, height: 8, borderRadius: 99, marginRight: 5 }} />
+                    <span
+                      key={a.id}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        padding: '4px 10px',
+                        borderRadius: 999,
+                        background: '#f8fafc',
+                        border: '1px solid #e2e8f0',
+                        fontSize: 12,
+                        fontWeight: 600,
+                        color: '#334155',
+                      }}
+                    >
+                      <i
+                        style={{
+                          background: HEX_BY_COLOR[a.color] || '#4389e8',
+                          display: 'inline-block',
+                          width: 8,
+                          height: 8,
+                          borderRadius: '50%',
+                        }}
+                      />
                       {a.name}
                     </span>
                   ))}
-                </span>
+                  {mediatorMidpoint !== null && (
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        padding: '4px 10px',
+                        borderRadius: 999,
+                        background: '#fffbeb',
+                        border: '1px dashed #f59e0b',
+                        fontSize: 12,
+                        fontWeight: 600,
+                        color: '#b45309',
+                      }}
+                    >
+                      Mediator: {formatUnitValue(mediatorMidpoint, unit)}
+                    </span>
+                  )}
+                </div>
               </div>
-              <div className="chart-wrap">
+              <div className="chart-wrap" style={{ height: 300, paddingTop: 8 }}>
                 {chartData.length ? (
                   <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={chartData} margin={{ top: 10, right: 15, left: 0, bottom: 0 }}>
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf0f7" />
-                      <XAxis dataKey="round" axisLine={false} tickLine={false} tick={{ fill: '#8b91a7', fontSize: 12 }} />
+                    <AreaChart data={chartData} margin={{ top: 16, right: 20, left: 6, bottom: 8 }}>
+                      <defs>
+                        {activeChartAgents.map((a) => {
+                          const color = HEX_BY_COLOR[a.color] || '#4389e8';
+                          return (
+                            <linearGradient key={a.id} id={`grad-${a.id}`} x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="0%" stopColor={color} stopOpacity={0.22} />
+                              <stop offset="100%" stopColor={color} stopOpacity={0.01} />
+                            </linearGradient>
+                          );
+                        })}
+                      </defs>
+                      <CartesianGrid strokeDasharray="4 4" vertical={false} stroke="#e2e8f0" />
+                      <XAxis
+                        dataKey="round"
+                        axisLine={{ stroke: '#e2e8f0' }}
+                        tickLine={false}
+                        tick={{ fill: '#64748b', fontSize: 12, fontWeight: 600 }}
+                        dy={8}
+                      />
                       <YAxis
+                        domain={yDomain}
                         axisLine={false}
                         tickLine={false}
-                        tick={{ fill: '#8b91a7', fontSize: 11 }}
-                        tickFormatter={(v) => (Math.abs(v) >= 1000 ? `${v / 1000}k` : `${v}`)}
+                        width={60}
+                        tick={{ fill: '#64748b', fontSize: 12, fontWeight: 500 }}
+                        tickFormatter={formatYAxisTick}
                       />
-                      <Tooltip formatter={(v) => formatUnitValue(v, unit)} />
-                      {activeChartAgents.map((a) => (
-                        <Line
-                          key={a.id}
-                          type="monotone"
-                          dataKey={a.id}
-                          name={a.name}
-                          stroke={HEX_BY_COLOR[a.color] || '#4389e8'}
-                          strokeWidth={3}
-                          dot={{ r: 4 }}
-                          connectNulls
+                      <Tooltip content={<OfferChartTooltip unit={unit} />} />
+                      {mediatorMidpoint !== null && (
+                        <ReferenceLine
+                          y={mediatorMidpoint}
+                          stroke="#f59e0b"
+                          strokeWidth={2}
+                          strokeDasharray="6 4"
+                          label={{
+                            value: `Mediator ${formatUnitValue(mediatorMidpoint, unit)}`,
+                            position: 'insideTopRight',
+                            fill: '#b45309',
+                            fontSize: 11,
+                            fontWeight: 700,
+                          }}
                         />
-                      ))}
-                    </LineChart>
+                      )}
+                      {activeChartAgents.map((a) => {
+                        const color = HEX_BY_COLOR[a.color] || '#4389e8';
+                        return (
+                          <Area
+                            key={a.id}
+                            type="monotone"
+                            dataKey={a.id}
+                            name={a.name}
+                            stroke={color}
+                            strokeWidth={3}
+                            fill={`url(#grad-${a.id})`}
+                            dot={{ r: 5, fill: color, stroke: '#ffffff', strokeWidth: 2 }}
+                            activeDot={{ r: 7, fill: color, stroke: '#ffffff', strokeWidth: 2.5 }}
+                            connectNulls
+                          />
+                        );
+                      })}
+                    </AreaChart>
                   </ResponsiveContainer>
                 ) : (
                   <EmptyState icon={<BarChart3 />} title="No numeric offers plotted" text="Offers with numeric amounts appear here across rounds." />
@@ -1230,6 +1824,12 @@ function OutcomeReport({ session, onNew, onDashboard }) {
                 <li><CheckCircle2 /> Outcome: {session?.outcomeReason || session?.status}</li>
                 <li><CheckCircle2 /> {messages.length} total messages exchanged across {session?.rounds || 1} round(s).</li>
                 <li><CheckCircle2 /> {totalConcessions} numeric concession step(s) recorded by the Orchestrator.</li>
+                {session?.mediatorInterventions > 0 && (
+                  <li>
+                    <Lightbulb /> Deadlock detected and mediated {session.mediatorInterventions} time(s)
+                    {session?.status === 'Agreement reached' ? ' — successfully overcome.' : '.'}
+                  </li>
+                )}
                 <li><Lightbulb /> Full transcript and metrics are persisted in SQLite (`negotia.db`).</li>
               </ul>
             </div>
@@ -1301,7 +1901,7 @@ function OutcomeReport({ session, onNew, onDashboard }) {
         </button>
         <button className="btn btn-primary" onClick={onNew}>
           <RotateCcw size={16} /> New negotiation
-         </button>
+        </button>
       </div>
     </div>
   );
@@ -1404,6 +2004,7 @@ export default function App() {
   const [setup, setSetup] = useState({ participants: 3, mode: 'Simulation (AI vs AI)', rounds: 6, difficulty: 'Medium', context: '' });
   const [lastSession, setLastSession] = useState(null);
   const [customOpen, setCustomOpen] = useState(false);
+  const [extraPromptAgents, setExtraPromptAgents] = useState([]);
   const [preferredMode, setPreferredMode] = useState('Simulation (AI vs AI)');
   const [arenaRunId, setArenaRunId] = useState(0);
 
@@ -1499,6 +2100,17 @@ export default function App() {
     beginScenario(custom);
   };
 
+  const handleSaveExtraNames = (drafts) => {
+    setAgents((prev) =>
+      prev.map((a) => {
+        if (drafts[a.id] === undefined) return a;
+        const cleaned = drafts[a.id].trim();
+        return { ...a, name: cleaned || a.name };
+      })
+    );
+    setExtraPromptAgents([]);
+  };
+
   const startArena = (chosenHumanId) => {
     setHumanAgentId(chosenHumanId || agents[0]?.id || 'buyer');
     setArenaRunId((n) => n + 1);
@@ -1564,6 +2176,8 @@ export default function App() {
               }
             );
             setAgents(expanded);
+            const extras = expanded.filter((a) => a.id.startsWith('extra-'));
+            setExtraPromptAgents(extras);
             setPage('config');
           }}
         />
@@ -1629,10 +2243,17 @@ export default function App() {
         {pageComponent()}
         <footer className="app-footer">
           <span>© 2026 Negotia AI</span>
-          <span>{backendOnline ? 'Connected to FastAPI · Gemini Flash · SQLite' : 'Start FastAPI backend on port 8000 for live AI'}</span>
+          <span>{backendOnline ? 'SQLite connected' : 'Start FastAPI backend on port 8000'}</span>
         </footer>
       </main>
       {customOpen && <CustomScenarioModal onClose={() => setCustomOpen(false)} onCreate={createCustom} />}
+      {extraPromptAgents.length > 0 && (
+        <RenameExtraParticipantsModal
+          extraAgents={extraPromptAgents}
+          onKeepDefaults={() => setExtraPromptAgents([])}
+          onSaveNames={handleSaveExtraNames}
+        />
+      )}
     </div>
   );
 }
