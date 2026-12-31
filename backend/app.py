@@ -1,5 +1,10 @@
+import json
+import os
+from pathlib import Path
 import re
 from typing import Any, Optional
+import urllib.error
+import urllib.request
 import uuid
 
 from fastapi import FastAPI, HTTPException
@@ -76,6 +81,117 @@ class EndSessionRequest(BaseModel):
     status: str = "agreement"
 
 
+class TranscribeRequest(BaseModel):
+    audio_base64: str
+    mime_type: str = "audio/webm"
+
+
+def _load_env_value(*keys: str) -> Optional[str]:
+    for key in keys:
+        val = os.getenv(key)
+        if val and val.strip():
+            return val.strip()
+
+    root = Path(__file__).resolve().parent.parent
+    candidate_files = [
+        root / ".env",
+        root / "llm_engine" / ".env",
+        root / "backend" / ".env",
+    ]
+    for env_path in candidate_files:
+        if not env_path.exists():
+            continue
+        try:
+            for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k = k.strip()
+                v = v.strip().strip('"').strip("'")
+                if k in keys and v:
+                    return v
+        except OSError:
+            continue
+    return None
+
+
+def _transcribe_with_gemini(audio_base64: str, mime_type: str) -> str:
+    api_key = _load_env_value("GEMINI_API_KEY", "GOOGLE_API_KEY")
+    if not api_key:
+        raise HTTPException(
+            status_code=500,
+            detail="GEMINI_API_KEY not found in environment or .env file.",
+        )
+
+    clean_mime = (mime_type or "audio/webm").split(";")[0].strip().lower()
+    if not clean_mime or clean_mime == "application/octet-stream":
+        clean_mime = "audio/webm"
+
+    preferred_model = _load_env_value("GEMINI_MODEL")
+    models: list[str] = []
+    for m in (preferred_model, "gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash"):
+        if m and m not in models:
+            models.append(m)
+
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {
+                        "text": (
+                            "Transcribe this spoken negotiation response accurately in English. "
+                            "Format numbers and currency values cleanly as digits (e.g., 50000, 88000, 9.5 LPA). "
+                            "Return ONLY the plain transcript text with no quotes, labels, or extra commentary."
+                        )
+                    },
+                    {
+                        "inline_data": {
+                            "mime_type": clean_mime,
+                            "data": audio_base64,
+                        }
+                    },
+                ]
+            }
+        ]
+    }
+    body = json.dumps(payload).encode("utf-8")
+
+    last_error = "Unknown transcription error"
+    for model in models:
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model}:generateContent?key={api_key}"
+        )
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            candidates = data.get("candidates") or []
+            if not candidates:
+                last_error = f"{model} returned no candidates."
+                continue
+            parts = candidates[0].get("content", {}).get("parts") or []
+            text = " ".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+            if text:
+                return text
+            last_error = f"{model} returned empty transcript."
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="ignore")
+            last_error = f"{model} HTTP {exc.code}: {err_body[:200]}"
+            continue
+        except Exception as exc:
+            last_error = f"{model} error: {exc}"
+            continue
+
+    raise HTTPException(status_code=502, detail=f"Voice transcription failed: {last_error}")
+
+
 def _serialize_session(session: NegotiationSession, mode: str = "Simulation") -> dict[str, Any]:
     next_agent_id = (
         session.agents[session.current_agent_index % len(session.agents)].agent_id
@@ -95,17 +211,16 @@ def _serialize_session(session: NegotiationSession, mode: str = "Simulation") ->
         "outcome_reason": session.outcome_reason,
         "mediator_interventions": session.mediator_interventions,
         "concession_metrics": session.concession_metrics,
-        "token_usage": session.token_usage.model_dump(),
         "agents": [agent.model_dump() for agent in session.agents],
         "history": [
             {
                 "round_number": m.round_number,
                 "sender_id": m.sender_id,
                 "decision": m.decision,
+                "rationale": getattr(m, "rationale", None),
                 "offer_amount": m.offer.amount if m.offer else None,
                 "offer_terms": m.offer.terms if m.offer else None,
                 "content": m.content,
-                "rationale": m.rationale,
                 "timestamp": m.timestamp.isoformat(),
             }
             for m in session.history
@@ -217,6 +332,14 @@ def health_check():
     }
 
 
+@app.post("/transcribe")
+def transcribe_audio(req: TranscribeRequest):
+    if not req.audio_base64.strip():
+        raise HTTPException(status_code=400, detail="Empty audio payload.")
+    transcript = _transcribe_with_gemini(req.audio_base64.strip(), req.mime_type)
+    return {"text": transcript}
+
+
 @app.get("/scenarios")
 def get_available_scenarios():
     return {"scenarios": list_scenarios()}
@@ -256,6 +379,8 @@ def start_session(req: StartSessionRequest):
                 if item.agent_id in preset_agents:
                     agent = preset_agents[item.agent_id].model_copy(deep=True)
                     agent.personality = item.personality or agent.personality
+                    if item.name:
+                        agent.name = item.name
                 else:
                     direction = "lower_is_better" if idx % 2 == 0 else "higher_is_better"
                     low_val, high_val = min(base_target, base_limit), max(base_target, base_limit)
@@ -375,25 +500,11 @@ def submit_human_move(session_id: str, req: HumanMoveRequest):
     if session.status != NegotiationStatus.ONGOING:
         return _serialize_session(session, mode)
 
-    if not mode.lower().startswith("practice"):
-        raise HTTPException(
-            status_code=409,
-            detail="Human moves are only allowed in Practice mode.",
-        )
-
     agent = orchestrator.get_next_agent()
     if agent is None:
         return _serialize_session(session, mode)
 
     text = req.message.strip()
-    if not text:
-        raise HTTPException(status_code=422, detail="Message cannot be empty.")
-    if req.sender_id != agent.agent_id:
-        raise HTTPException(
-            status_code=409,
-            detail=f"It is {agent.name}'s turn. Submit the move for the active participant.",
-        )
-
     lower = text.lower()
     amount = req.offer_amount if req.offer_amount is not None else _extract_number(text)
 
@@ -420,21 +531,6 @@ def submit_human_move(session_id: str, req: HumanMoveRequest):
         if amount is not None and action in (MoveAction.OFFER, MoveAction.COUNTEROFFER)
         else None
     )
-
-    # Human offers must respect the same hard limits used for AI-generated moves.
-    if offer is not None:
-        minimum = agent.constraints.get("min_offer")
-        maximum = agent.constraints.get("max_offer")
-        if minimum is not None and offer.amount < float(minimum):
-            raise HTTPException(
-                status_code=422,
-                detail=f"Your offer is below your minimum allowed value ({minimum}).",
-            )
-        if maximum is not None and offer.amount > float(maximum):
-            raise HTTPException(
-                status_code=422,
-                detail=f"Your offer exceeds your maximum allowed value ({maximum}).",
-            )
 
     move = NegotiationMove(
         sender_id=agent.agent_id,

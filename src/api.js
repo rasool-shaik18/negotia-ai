@@ -40,3 +40,18 @@ export const endNegotiation = (sessionId, status = 'breakdown') =>
     method: 'POST',
     body: JSON.stringify({ status }),
   });
+  export async function transcribeAudio(audioBase64, mimeType = 'audio/webm') {
+  const res = await fetch('http://127.0.0.1:8000/transcribe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      audio_base64: audioBase64,
+      mime_type: mimeType,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || `Transcription failed (${res.status})`);
+  }
+  return data.text || '';
+}

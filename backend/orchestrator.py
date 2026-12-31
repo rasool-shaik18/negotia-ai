@@ -1,4 +1,3 @@
-
 from .schemas import (
     NegotiationSession,
     Message,
@@ -29,7 +28,7 @@ class Orchestrator:
         llm_engine=None,
         max_retries: int = 2,
         deadlock_rounds: int = 2,
-        deadlock_min_progress: float = 1.0,
+        deadlock_min_progress: float | None = None,
     ):
         self.session = session
         self.llm_engine = llm_engine
@@ -40,12 +39,33 @@ class Orchestrator:
         self.mediator = Mediator()
         self._stagnant_rounds = 0
         self.token_tracker = TokenTracker()
+
+        resolved_min_progress = (
+            deadlock_min_progress
+            if deadlock_min_progress is not None
+            else self._compute_scale_min_progress()
+        )
         self.deadlock_detector = DeadlockDetector(
             stall_threshold=deadlock_rounds,
-            min_progress=deadlock_min_progress,
+            min_progress=resolved_min_progress,
             max_rounds=session.max_rounds,
         )
         self._last_deadlock_round_checked = 0
+
+    def _compute_scale_min_progress(self) -> float:
+        """Pick a realistic progress threshold matching the scenario's numeric scale."""
+        values = []
+        for agent in self.session.agents:
+            for key in ("target_value", "limit_value"):
+                val = agent.constraints.get(key)
+                if val is not None:
+                    values.append(float(val))
+        if not values:
+            return 1.0
+        max_val = max(abs(v) for v in values)
+        if max_val >= 1000:
+            return max(100.0, round(max_val * 0.01, 2))
+        return max(0.05, round(max_val * 0.02, 2))
 
     def get_next_agent(self):
         if self.session.status != NegotiationStatus.ONGOING:
@@ -135,7 +155,6 @@ class Orchestrator:
                     last_offer=last_offer,
                 )
 
-                # Track token usage from LLM result
                 token_usage = result.get("token_usage", {})
                 if token_usage:
                     self.token_tracker.track_turn(
@@ -161,6 +180,29 @@ class Orchestrator:
 
                 if action is None:
                     raise ValueError("Unknown action returned by Gemini.")
+
+                unit_label = constraints.get("unit", "INR")
+
+                # Hard reservation-price guardrail: prevent accepting offers past limit_value
+                if action == MoveAction.ACCEPT and last_offer is not None:
+                    violates_limit = (
+                        (direction == "higher_is_better" and float(last_offer) < float(limit_value))
+                        or (direction == "lower_is_better" and float(last_offer) > float(limit_value))
+                    )
+                    if violates_limit:
+                        if attempt < self.max_retries:
+                            raise ValueError(
+                                f"Cannot accept {last_offer}: violates {agent.name}'s limit of {limit_value}."
+                            )
+                        action = MoveAction.COUNTEROFFER
+                        result["proposed_value"] = float(limit_value)
+                        result["message"] = (
+                            f"I cannot accept {float(last_offer):g} {unit_label} because it exceeds my "
+                            f"approved limit. I need to hold firm at {float(limit_value):g} {unit_label}."
+                        )
+                        result["decision_explanation"] = (
+                            f"Guardrail prevented accepting {last_offer}, which violates the hard reservation limit of {limit_value}."
+                        )
 
                 offer = None
 
@@ -246,6 +288,8 @@ class Orchestrator:
         buyer_offer = None
         seller_offer = None
         for message in reversed(self.session.history):
+            if message.sender_id == "MEDIATOR":
+                continue
             if not message.offer or message.offer.amount is None:
                 continue
             if buyer_offer is None and message.sender_id in buyer_ids:
@@ -257,14 +301,57 @@ class Orchestrator:
 
         return buyer_offer, seller_offer
 
+    def _format_value(self, value: float, unit: str) -> str:
+        lower = unit.lower()
+        if "lpa" in lower:
+            return f"₹{round(value, 2):g} LPA"
+        if "lakh" in lower:
+            return f"₹{round(value, 2):g} lakh"
+        if "inr" in lower or abs(value) >= 1000:
+            return f"₹{int(round(value)):,}"
+        return f"{round(value, 2):g} {unit}".strip()
+
+    def _build_deadlock_overcome_message(
+        self,
+        buyer_offer: float,
+        seller_offer: float,
+        suggested_amount: float,
+    ) -> tuple[str, str]:
+        unit = self.session.agents[0].constraints.get("unit", "") if self.session.agents else ""
+        levers = []
+        for agent in self.session.agents:
+            for item in agent.constraints.get("secondary_priorities", []):
+                if item not in levers:
+                    levers.append(item)
+
+        lever_text = ", ".join(levers[:3]) if levers else "delivery timelines, payment terms, or bonuses"
+        gap = abs(seller_offer - buyer_offer)
+
+        b_str = self._format_value(buyer_offer, unit)
+        s_str = self._format_value(seller_offer, unit)
+        m_str = self._format_value(suggested_amount, unit)
+        g_str = self._format_value(gap, unit)
+
+        content = (
+            f"DEADLOCK DETECTED: Offers have stalled between {b_str} and {s_str} "
+            f"(gap: {g_str}) with minimal concession progress across consecutive rounds. "
+            f"HOW TO OVERCOME: Bridge the gap toward {m_str} and unlock value by trading "
+            f"secondary terms ({lever_text}) as the negotiation continues."
+        )
+        rationale = (
+            f"Detected stagnant gap ({g_str}) across {self.deadlock_rounds} rounds. "
+            f"Injected midpoint anchor ({m_str}) and multi-issue trade-offs ({lever_text}) "
+            f"to help parties break the impasse without aborting the session."
+        )
+        return content, rationale
+
     def _check_deadlock(self):
         if self.session.current_round > self.session.max_rounds:
             self.session.status = NegotiationStatus.BREAKDOWN
             self.session.outcome_reason = "Maximum negotiation rounds reached."
             return True
 
-        # Feed the detector once per completed round (current_round starts
-        # at 1 and increments when a full cycle through agents completes).
+        # Feed the detector once per completed round
         completed_rounds = self.session.current_round - 1
         if completed_rounds < 1 or completed_rounds == self._last_deadlock_round_checked:
             return False
@@ -283,42 +370,57 @@ class Orchestrator:
         )
         self._stagnant_rounds = result.stalled_rounds
 
-        if result.status == DETECTOR_BREAKDOWN:
-            self.session.status = NegotiationStatus.BREAKDOWN
-            self.session.outcome_reason = result.explanation
-            return True
+        # Always give mediation a chance before ending in breakdown while rounds remain
+        should_mediate = (
+            result.status == RESOLUTION_SUGGESTED
+            or (
+                result.status == DETECTOR_BREAKDOWN
+                and self.session.mediator_interventions == 0
+                and self.session.current_round <= self.session.max_rounds
+            )
+        )
 
-        if result.status == RESOLUTION_SUGGESTED:
+        if should_mediate:
             suggested = self.mediator.intervene(self.session)
             if suggested is not None:
                 offer = suggested
-            elif result.resolution_price is not None:
+            else:
+                midpoint = (
+                    result.resolution_price
+                    if result.resolution_price is not None
+                    else round((buyer_offer + seller_offer) / 2, 2)
+                )
                 offer = Offer(
-                    amount=result.resolution_price,
-                    description="Mediator's suggested midpoint",
+                    amount=midpoint,
+                    description="Mediator's suggested compromise midpoint",
                     terms={"mediator_suggestion": True},
                 )
                 self.session.mediator_interventions += 1
-            else:
-                self.session.status = NegotiationStatus.BREAKDOWN
-                self.session.outcome_reason = (
-                    "Deadlock detected; no compromise could be calculated."
-                )
-                return True
+
+            content, rationale = self._build_deadlock_overcome_message(
+                buyer_offer=buyer_offer,
+                seller_offer=seller_offer,
+                suggested_amount=offer.amount,
+            )
 
             self.session.history.append(
                 Message(
                     sender_id="MEDIATOR",
-                    content=f"Mediator suggests {offer.amount:.2f}.",
+                    content=content,
                     round_number=self.session.current_round,
                     offer=offer,
                     decision="mediator_suggestion",
+                    rationale=rationale,
                 )
             )
-            # Intervention delivered: reset the detector's stall counter
-            # (mirrors the previous live behavior) but keep its gap history.
+            # Reset stall counter so negotiation continues after mediator guidance
             self.deadlock_detector._stalled_count = 0
             self._stagnant_rounds = 0
+            return True
+
+        if result.status == DETECTOR_BREAKDOWN:
+            self.session.status = NegotiationStatus.BREAKDOWN
+            self.session.outcome_reason = result.explanation
             return True
 
         return False
@@ -351,7 +453,6 @@ class Orchestrator:
         if self.session.status == NegotiationStatus.ONGOING:
             self._check_deadlock()
 
-        # Sync token usage to session
         self.session.token_usage = self._build_token_usage_model()
 
         return move
@@ -379,8 +480,6 @@ class Orchestrator:
             self.step()
 
         save_session(self.session)
-
-        # Sync token usage to session before returning
         self.session.token_usage = self._build_token_usage_model()
 
         return {
